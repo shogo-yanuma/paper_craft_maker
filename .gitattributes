@@ -1,0 +1,4 @@
+# Godot 標準に合わせて LF に統一
+* text=auto eol=lf
+*.blend binary
+*.png binary
