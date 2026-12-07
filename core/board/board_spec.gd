@@ -51,6 +51,17 @@ func fold_shift(dihedral: float, t := -1.0) -> float:
 	return -phi * k_factor * t
 
 
+## テストピースの実測から K を逆算する（90° の山折り 2 本に挟まれた面の外寸で測る）。
+##   型紙上の折り線の間隔 = nominal − δ_used、組み立て後の外寸 = 間隔 + δ_true
+##   → δ_true = measured − nominal + δ_used、K = (2t·tan45° − δ_true) / (π/2 · t)
+static func k_from_measurement(nominal: float, measured: float, t: float, k_used: float) -> float:
+	if t <= 0.0:
+		return k_used
+	var used := make("", t, k_used).fold_shift(PI / 2)
+	var actual := measured - nominal + used
+	return clampf((2.0 * t - actual) / (PI / 2 * t), 0.0, 1.0)
+
+
 ## 切る辺（突き合わせ）の補正量（mm, 内側へ正）。Vector2(担当面, 相手の面)。
 ## 担当面 = のりしろが付く側。
 ##   山（凸）: 担当面を t / sin φ 短くして相手の板の内側の面で止める（相手は角まで）

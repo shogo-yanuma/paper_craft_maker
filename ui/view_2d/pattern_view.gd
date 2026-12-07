@@ -100,7 +100,7 @@ func _draw_label(xf: Transform2D, lb: Pattern.TextLabel) -> void:
 	var k := lb.size_mm / float(FONT_RASTER)
 	var ts := font.get_string_size(lb.text, HORIZONTAL_ALIGNMENT_LEFT, -1, FONT_RASTER)
 	var pos := _v(xf * lb.pos)
-	var angle := -(lb.angle + xf.get_rotation())  # y 反転で回転の向きも逆
+	var angle := 0.0 if lb.keep_horizontal or lb.is_piece_name else -(lb.angle + xf.get_rotation())  # y 反転で回転の向きも逆
 	draw_set_transform(pos, angle, Vector2(k, k))
 	if lb.is_piece_name:
 		draw_circle(Vector2.ZERO, maxf(ts.x, ts.y) * 0.62, Color(1, 1, 1, 0.85))

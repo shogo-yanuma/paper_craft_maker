@@ -1,11 +1,14 @@
 extends Control
-## メイン画面。OBJ 読み込み → 前処理 → 自動展開 → 型紙生成 → 3D / 2D 表示。
+## メイン画面。OBJ 読み込み → 前処理 → 自動展開 → 型紙生成 → 3D / 2D 表示 → 印刷（PDF / SVG）。
 ##
 ## コマンドライン（開発用、`--` の後ろに指定）:
 ##   --open=<path>        起動時にモデルを開く
 ##   --screenshot=<path>  数フレーム後に画面を PNG 保存して終了
 ##   --zoom-piece         （スクリーンショット用）2D ビューを最初のパーツに寄せる
 ##   --board=<n>          段ボールの種類（プリセットの番号）
+##   --preview            2D ビューを印刷プレビューにする
+##   --size=<mm>          完成サイズ（最大辺）
+##   --export-pdf=<path>  型紙 PDF を書き出して終了（動作確認用）
 
 const SAMPLES := [
 	["立方体（三角形・頂点未統合）", "res://samples/cube_tri_unwelded.obj"],
@@ -16,23 +19,34 @@ const SAMPLES := [
 ]
 const MENU_OPEN := 0
 const MENU_RELOAD := 1
+const MENU_EXPORT_PDF := 2
+const MENU_EXPORT_SVG := 3
+const MENU_EXPORT_TEST := 4
 const MENU_QUIT := 99
 
 var _mesh_settings := MeshPipeline.Settings.new()
 var _unfold_settings := Unfolder.Settings.new()
 var _pattern_settings := PatternSettings.new()
+var _print_settings := PrintSettings.new()
 var _boards := BoardSpec.presets()
 
 var _raw: PCMesh
 var _mesh: PCMesh
 var _unfold: UnfoldState
 var _pattern: Pattern
+var _print_layout: PrintLayout
 var _current_path := ""
 
 var _mesh_view: MeshView
 var _camera: OrbitCamera
 var _pattern_view: PatternView
 var _camera_2d: PanZoomCamera
+var _preview_view: PrintPreviewView
+var _view_tabs: TabBar
+var _save_dialog: FileDialog
+var _save_kind := MENU_EXPORT_PDF
+var _print_stats: RichTextLabel
+var _calib_result: Label
 var _status: Label
 var _file_dialog: FileDialog
 
@@ -53,6 +67,9 @@ func _ready() -> void:
 	var open_path: String = SAMPLES[0][1]
 	var screenshot := ""
 	var zoom_piece := false
+	var export_pdf := ""
+	var size_override := 0.0
+	var preview := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--open="):
 			open_path = arg.trim_prefix("--open=")
@@ -60,11 +77,28 @@ func _ready() -> void:
 			screenshot = arg.trim_prefix("--screenshot=")
 		elif arg == "--zoom-piece":
 			zoom_piece = true
+		elif arg.begins_with("--size="):
+			size_override = arg.trim_prefix("--size=").to_float()
+		elif arg == "--preview":
+			preview = true
+		elif arg.begins_with("--export-pdf="):
+			export_pdf = arg.trim_prefix("--export-pdf=")
 		elif arg.begins_with("--board="):
 			var bi := clampi(arg.trim_prefix("--board=").to_int(), 0, _boards.size() - 1)
 			_board_option.select(bi)
 			_on_board_selected(bi)
 	await load_model(open_path)
+	if size_override > 0.0:
+		_size_spin.value = size_override
+		await get_tree().process_frame
+		_fit_2d()
+	if not export_pdf.is_empty():
+		_save_kind = MENU_EXPORT_PDF
+		_on_save_path(export_pdf)
+		get_tree().quit()
+		return
+	if preview:
+		_view_tabs.current_tab = 1
 	if zoom_piece and _pattern != null and not _pattern.pieces.is_empty():
 		var b := _pattern.pieces[0].sheet_bounds()
 		_camera_2d.fit(Rect2(Vector2(b.position.x, -b.end.y), b.size * Vector2(0.55, 0.55)))
@@ -106,6 +140,13 @@ func _build_ui() -> void:
 	_file_dialog.file_selected.connect(load_model)
 	add_child(_file_dialog)
 
+	_save_dialog = FileDialog.new()
+	_save_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	_save_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	_save_dialog.use_native_dialog = true
+	_save_dialog.file_selected.connect(_on_save_path)
+	add_child(_save_dialog)
+
 
 func _build_menu() -> MenuBar:
 	var bar := MenuBar.new()
@@ -119,6 +160,10 @@ func _build_menu() -> MenuBar:
 		sample_menu.add_item(SAMPLES[i][0], i)
 	sample_menu.id_pressed.connect(func(id: int) -> void: load_model(SAMPLES[id][1]))
 	file_menu.add_submenu_node_item("サンプル", sample_menu)
+	file_menu.add_separator()
+	file_menu.add_item("型紙を PDF で書き出す...", MENU_EXPORT_PDF, KEY_MASK_CMD_OR_CTRL | KEY_P)
+	file_menu.add_item("型紙を SVG で書き出す（1 枚）...", MENU_EXPORT_SVG)
+	file_menu.add_item("テストピースを PDF で書き出す...", MENU_EXPORT_TEST)
 	file_menu.add_separator()
 	file_menu.add_item("終了", MENU_QUIT, KEY_MASK_CMD_OR_CTRL | KEY_Q)
 	file_menu.id_pressed.connect(_on_file_menu)
@@ -135,7 +180,7 @@ func _build_menu() -> MenuBar:
 		match id:
 			0:
 				_camera.refit()
-				_camera_2d.refit()
+				_fit_2d()
 			1, 2:
 				var on := not view_menu.is_item_checked(id)
 				view_menu.set_item_checked(id, on)
@@ -184,10 +229,25 @@ func _build_3d_view() -> Control:
 
 
 func _build_2d_view() -> Control:
+	var wrap := VBoxContainer.new()
+	wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wrap.add_theme_constant_override("separation", 0)
+	_view_tabs = TabBar.new()
+	_view_tabs.add_tab("型紙")
+	_view_tabs.add_tab("印刷プレビュー")
+	_view_tabs.tab_changed.connect(func(i: int) -> void:
+		_pattern_view.visible = i == 0
+		_preview_view.visible = i == 1
+		_fit_2d()
+	)
+	wrap.add_child(_view_tabs)
+
 	var container := SubViewportContainer.new()
 	container.stretch = true
 	container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	container.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	container.mouse_filter = Control.MOUSE_FILTER_STOP
+	wrap.add_child(container)
 	var vp := SubViewport.new()
 	vp.disable_3d = true
 	vp.msaa_2d = Viewport.MSAA_4X
@@ -204,10 +264,23 @@ func _build_2d_view() -> Control:
 
 	_pattern_view = PatternView.new()
 	vp.add_child(_pattern_view)
+	_preview_view = PrintPreviewView.new()
+	_preview_view.visible = false
+	vp.add_child(_preview_view)
 	_camera_2d = PanZoomCamera.new()
 	vp.add_child(_camera_2d)
-	_camera_2d.view_changed.connect(func() -> void: _pattern_view.set_zoom(_camera_2d.zoom.x))
-	return container
+	_camera_2d.view_changed.connect(func() -> void:
+		_pattern_view.set_zoom(_camera_2d.zoom.x)
+		_preview_view.set_zoom(_camera_2d.zoom.x)
+	)
+	return wrap
+
+
+func _fit_2d() -> void:
+	if _view_tabs.current_tab == 1:
+		_camera_2d.fit(_preview_view.content_rect())
+	else:
+		_camera_2d.fit(_pattern_view.content_rect())
 
 
 func _build_side_panel() -> Control:
@@ -237,7 +310,7 @@ func _build_side_panel() -> Control:
 	)
 	box.add_child(_row("板厚", _thickness_spin, "段ボールの厚み。ノギスで測るのが確実です。"))
 
-	_k_spin = _spin(0.0, 0.5, 0.01, _pattern_settings.board.k_factor, "")
+	_k_spin = _spin(0.0, 1.0, 0.01, _pattern_settings.board.k_factor, "")
 	_k_spin.value_changed.connect(func(v: float) -> void:
 		_custom_board().k_factor = v
 		_rebuild_pattern()
@@ -304,6 +377,79 @@ func _build_side_panel() -> Control:
 	box.add_child(_heading("型紙"))
 	_pattern_stats = _rich()
 	box.add_child(_pattern_stats)
+
+	# ---- 印刷
+	box.add_child(HSeparator.new())
+	box.add_child(_heading("印刷"))
+	var paper := OptionButton.new()
+	for k in PrintSettings.PAPERS:
+		paper.add_item(k)
+	paper.item_selected.connect(func(i: int) -> void:
+		_print_settings.paper_name = paper.get_item_text(i)
+		_rebuild_print_layout()
+	)
+	var orient := OptionButton.new()
+	orient.add_item("縦")
+	orient.add_item("横")
+	orient.item_selected.connect(func(i: int) -> void:
+		_print_settings.landscape = i == 1
+		_rebuild_print_layout()
+	)
+	var paper_row := _row("用紙", paper)
+	paper_row.add_child(orient)
+	box.add_child(paper_row)
+	var side := OptionButton.new()
+	side.add_item("裏（内側）に貼る・鏡像", PrintSettings.Side.BACK)
+	side.add_item("表（外側）に貼る", PrintSettings.Side.FRONT)
+	side.item_selected.connect(func(i: int) -> void:
+		_print_settings.side = side.get_item_id(i)
+		_rebuild_print_layout()
+	)
+	box.add_child(_row("型紙を貼る面", side,
+		"裏に貼ると辺番号などが完成品の表に出ません。鏡像で印刷され、山折り⇔谷折りの線種も入れ替わります。"))
+	var overlap := _spin(5.0, 40.0, 1.0, _print_settings.overlap_mm, " mm")
+	overlap.value_changed.connect(func(v: float) -> void:
+		_print_settings.overlap_mm = v
+		_rebuild_print_layout()
+	)
+	box.add_child(_row("分割時の重ね代", overlap, "用紙に収まらないパーツは複数ページに分け、この幅だけ重ねて印刷します。"))
+	var margin := _spin(3.0, 25.0, 0.5, _print_settings.margin_mm, " mm")
+	margin.value_changed.connect(func(v: float) -> void:
+		_print_settings.margin_mm = v
+		_rebuild_print_layout()
+	)
+	box.add_child(_row("用紙の余白", margin, "プリンタが印刷できない余白。"))
+	var color := CheckBox.new()
+	color.text = "カラーで印刷（オフでモノクロ・線種のみ）"
+	color.button_pressed = _print_settings.color
+	color.toggled.connect(func(on: bool) -> void:
+		_print_settings.color = on
+		_rebuild_print_layout()
+	)
+	box.add_child(color)
+	_print_stats = _rich()
+	box.add_child(_print_stats)
+	var pdf_btn := Button.new()
+	pdf_btn.text = "型紙を PDF で書き出す..."
+	pdf_btn.pressed.connect(func() -> void: _on_file_menu(MENU_EXPORT_PDF))
+	box.add_child(pdf_btn)
+
+	# ---- 校正
+	box.add_child(HSeparator.new())
+	box.add_child(_heading("校正（テストピース）"))
+	box.add_child(_note("50mm 角の筒を印刷して組み立て、W の面の外寸を測ると、折り代の係数 K を求められます。"))
+	var test_btn := Button.new()
+	test_btn.text = "テストピースを PDF で書き出す..."
+	test_btn.pressed.connect(func() -> void: _on_file_menu(MENU_EXPORT_TEST))
+	box.add_child(test_btn)
+	var measured := _spin(30.0, 70.0, 0.1, TestPiece.SIZE, " mm")
+	box.add_child(_row("実測した外寸 W", measured))
+	var calib_btn := Button.new()
+	calib_btn.text = "K を計算して適用"
+	calib_btn.pressed.connect(func() -> void: _apply_calibration(measured.value))
+	box.add_child(calib_btn)
+	_calib_result = _note("")
+	box.add_child(_calib_result)
 
 	# ---- 前処理
 	box.add_child(HSeparator.new())
@@ -441,7 +587,7 @@ func load_model(path: String) -> void:
 	_camera.fit(_mesh.get_aabb())
 	_set_status("読み込みました: " + path)
 	await get_tree().process_frame  # 2D ビューの大きさが決まってからフィット
-	_camera_2d.fit(_pattern_view.content_rect())
+	_fit_2d()
 
 
 func _reprocess() -> void:
@@ -487,6 +633,41 @@ func _rebuild_pattern() -> void:
 		lines.append("[color=#ffb347]▲ 展開できなかった面: %d[/color]" % _unfold.skipped_faces.size())
 	lines.append("[color=#999999]型紙の生成 %d ms[/color]" % ms)
 	_pattern_stats.text = "\n".join(lines)
+	_rebuild_print_layout()
+
+
+func _rebuild_print_layout() -> void:
+	if _pattern == null:
+		return
+	_print_layout = PrintLayout.build(_pattern, _print_settings, _current_path.get_file())
+	_preview_view.set_layout(_print_layout)
+	var tiled := 0
+	for pg in _print_layout.pages:
+		if pg.tiled:
+			tiled += 1
+	var c := _print_settings.content_rect()
+	var t := "%s %s: [b]%d[/b] ページ" % [_print_settings.paper_name, "横" if _print_settings.landscape else "縦", _print_layout.pages.size()]
+	if tiled > 0:
+		t += "（うち %d ページは大きなパーツの分割）" % tiled
+	if tiled > 0:
+		# のりしろ幅などは縮まないので少し余裕をみる
+		var fit := floorf(_pattern_settings.target_size_mm * _print_layout.fit_factor() * 0.97)
+		t += "\n[color=#ffb347]▲ 完成サイズを %.0f mm 以下にすると分割せずに印刷できます[/color]" % fit
+	t += "\n[color=#999999]印刷範囲 %.0f × %.0f mm[/color]" % [c.size.x, c.size.y]
+	_print_stats.text = t
+
+
+func _apply_calibration(measured: float) -> void:
+	var b := _pattern_settings.board
+	if b.thickness_mm <= 0.0:
+		_calib_result.text = "板厚が 0 のため校正できません"
+		return
+	var k := BoardSpec.k_from_measurement(TestPiece.SIZE, measured, b.thickness_mm, b.k_factor)
+	var old := b.k_factor
+	_k_spin.value = k  # → カスタムに切り替わり、型紙を作り直す
+	_calib_result.text = "K = %.2f → %.2f（実測 %.1f mm / 設計 %.0f mm）" % [old, k, measured, TestPiece.SIZE]
+	if k <= 0.0 or k >= 1.0:
+		_calib_result.text += "\n▲ 範囲外です。板厚や測り方を確認してください"
 
 
 func _update_mesh_stats() -> void:
@@ -528,8 +709,48 @@ func _on_file_menu(id: int) -> void:
 		MENU_RELOAD:
 			if not _current_path.is_empty():
 				load_model(_current_path)
+		MENU_EXPORT_PDF, MENU_EXPORT_SVG, MENU_EXPORT_TEST:
+			if _pattern == null:
+				return
+			_save_kind = id
+			var base := _current_path.get_file().get_basename()
+			match id:
+				MENU_EXPORT_PDF:
+					_save_dialog.filters = PackedStringArray(["*.pdf ; PDF"])
+					_save_dialog.current_file = base + "_pattern.pdf"
+				MENU_EXPORT_SVG:
+					_save_dialog.filters = PackedStringArray(["*.svg ; SVG"])
+					_save_dialog.current_file = base + "_pattern.svg"
+				MENU_EXPORT_TEST:
+					_save_dialog.filters = PackedStringArray(["*.pdf ; PDF"])
+					_save_dialog.current_file = "test_piece_%.1fmm.pdf" % _pattern_settings.board.thickness_mm
+			_save_dialog.popup_centered_ratio(0.6)
 		MENU_QUIT:
 			get_tree().quit()
+
+
+func _on_save_path(path: String) -> void:
+	var err := OK
+	match _save_kind:
+		MENU_EXPORT_PDF, MENU_EXPORT_TEST:
+			if path.get_extension().to_lower() != "pdf":
+				path += ".pdf"
+			var lay := _print_layout if _save_kind == MENU_EXPORT_PDF else TestPiece.build_layout(_pattern_settings, _print_settings)
+			var pdf := PdfCanvas.new()
+			PageRenderer.render_all(lay, pdf)
+			err = pdf.save(path)
+		MENU_EXPORT_SVG:
+			if path.get_extension().to_lower() != "svg":
+				path += ".svg"
+			var svg := SvgCanvas.new()
+			PageRenderer.render_all(PrintLayout.build_single_sheet(_pattern, _print_settings, _current_path.get_file()), svg)
+			err = svg.save(path)
+	if err != OK:
+		_set_status("書き出しに失敗しました（%s）: %s" % [error_string(err), path], true)
+		return
+	_set_status("書き出しました: " + path)
+	if DisplayServer.get_name() != "headless":
+		OS.shell_open(path)
 
 
 func _on_files_dropped(files: PackedStringArray) -> void:

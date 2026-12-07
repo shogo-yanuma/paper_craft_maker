@@ -26,6 +26,8 @@ class TextLabel:
 	var size_mm: float = 4.0
 	## true = パーツ名（大きく表示）
 	var is_piece_name: bool = false
+	## true = パーツの向きに関わらず常に水平
+	var keep_horizontal: bool = false
 
 
 class Piece:
@@ -46,6 +48,9 @@ class Piece:
 	var labels: Array[TextLabel] = []
 	## ローカル → シート座標（mm）
 	var transform: Transform2D = Transform2D.IDENTITY
+	## 推奨する段目（フルート）の向き（ローカル座標の角度）。折り線と平行にすると筋がきれいに入る
+	var flute_angle: float = 0.0
+	var has_flute: bool = true
 
 	func local_points() -> PackedVector2Array:
 		var pts := PackedVector2Array()
@@ -75,10 +80,11 @@ class Piece:
 			fd.a = xf * fd.a
 			fd.b = xf * fd.b
 		var rot := xf.get_rotation()
+		flute_angle += rot
 		for lb in labels:
 			lb.pos = xf * lb.pos
 			# パーツ名は常に水平、辺番号は辺に沿って回す
-			lb.angle = 0.0 if lb.is_piece_name else Pattern.upright(lb.angle + rot)
+			lb.angle = 0.0 if lb.is_piece_name or lb.keep_horizontal else Pattern.upright(lb.angle + rot)
 
 	func cut_length() -> float:
 		var total := 0.0

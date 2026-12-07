@@ -60,7 +60,12 @@ static func build(state: UnfoldState, s: PatternSettings) -> Pattern:
 	# 向きをそろえて並べる
 	var sizes: Array[Vector2] = []
 	for p in pat.pieces:
+		var has_folds := false
+		for fd in p.folds:
+			has_folds = has_folds or not fd.is_tab
 		p.bake(LayoutUtil.normalize_transform(p.local_points()))
+		if not has_folds:
+			p.flute_angle = 0.0  # 折り線がなければ長辺方向
 		sizes.append(p.local_bounds().size)
 	var pos := LayoutUtil.shelf_positions(sizes, s.spacing_mm)
 	for i in pat.pieces.size():
@@ -187,6 +192,13 @@ static func _build_piece(state: UnfoldState, isl: PCIsland, s: PatternSettings, 
 			fd.kind = Pattern.FoldKind.MOUNTAIN if e.dihedral > 0.0 else Pattern.FoldKind.VALLEY
 			fd.angle_deg = rad_to_deg(absf(e.dihedral))
 			piece.folds.append(fd)
+
+	# 段目の向き: 折り線の方向の長さ加重平均（向きは 180° 周期なので角度を 2 倍して平均）
+	var sum := Vector2.ZERO
+	for fd in piece.folds:
+		var d := fd.b - fd.a
+		sum += Vector2.from_angle(2.0 * d.angle()) * d.length()
+	piece.flute_angle = 0.5 * sum.angle() if sum.length() > 1e-6 else 0.0
 
 	# のりしろ
 	var tab_sides := {}  # Vector2i(face, side) → true（のりしろの付け根）
