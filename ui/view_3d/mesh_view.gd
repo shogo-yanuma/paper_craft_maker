@@ -9,6 +9,8 @@ const COLOR_FLAT := Color(0.65, 0.65, 0.65)
 const COLOR_BOUNDARY := Color(0.95, 0.15, 0.15)
 const COLOR_NON_MANIFOLD := Color(0.90, 0.10, 0.90)
 const COLOR_INCONSISTENT := Color(1.00, 0.55, 0.00)
+## 展開で切る辺
+const COLOR_CUT := Color(1.00, 0.85, 0.10)
 
 const FACE_SHADER := """
 shader_type spatial;
@@ -28,6 +30,7 @@ var show_edges: bool = true:
 		if _edges_mi:
 			_edges_mi.visible = v
 
+var _state: UnfoldState
 var _faces_mi: MeshInstance3D
 var _edges_mi: MeshInstance3D
 
@@ -54,13 +57,22 @@ static func face_color(index: int) -> Color:
 	return Color.from_hsv(fmod(index * 0.618034, 1.0), 0.22, 0.80)
 
 
-func edge_color(e: PCEdge) -> Color:
+## 展開済みならパーツの色（2D ビューと同じ）、未展開なら面ごとの色。
+func _face_color(fi: int) -> Color:
+	if _state != null and _state.face_island[fi] >= 0:
+		return UnfoldView.island_color(_state.face_island[fi]).lightened(0.15 * float(fi % 3)).darkened(0.12)
+	return face_color(fi)
+
+
+func edge_color(e: PCEdge, edge_index := -1) -> Color:
 	if e.is_boundary():
 		return COLOR_BOUNDARY
 	if e.is_non_manifold():
 		return COLOR_NON_MANIFOLD
 	if not e.consistent:
 		return COLOR_INCONSISTENT
+	if _state != null and edge_index >= 0 and _state.is_cut(edge_index):
+		return COLOR_CUT
 	var thr := deg_to_rad(fold_threshold_deg)
 	if e.is_mountain(thr):
 		return COLOR_MOUNTAIN
@@ -69,7 +81,9 @@ func edge_color(e: PCEdge) -> Color:
 	return COLOR_FLAT
 
 
-func set_mesh(mesh: PCMesh) -> void:
+## state を渡すと、面をパーツごとに色分けし、切る辺を強調する。
+func set_mesh(mesh: PCMesh, state: UnfoldState = null) -> void:
+	_state = state
 	_faces_mi.mesh = _build_faces(mesh)
 	_edges_mi.mesh = _build_edges(mesh)
 
@@ -85,7 +99,7 @@ func _build_faces(mesh: PCMesh) -> ArrayMesh:
 	var colors := PackedColorArray()
 	for fi in mesh.faces.size():
 		var f := mesh.faces[fi]
-		var col := face_color(fi)
+		var col := _face_color(fi)
 		var tris := mesh.triangulate_face(fi)
 		for t in range(0, tris.size(), 3):
 			# Godot は時計回りが表面なので、反時計回り（OBJ）を反転して積む
@@ -110,12 +124,13 @@ func _build_edges(mesh: PCMesh) -> ArrayMesh:
 	var colors := PackedColorArray()
 	# 面とのZファイティングを避けるため、隣接面の法線方向へわずかに浮かせる
 	var lift := mesh.get_aabb().size.length() * 0.0008
-	for e in mesh.edges:
+	for ei in mesh.edges.size():
+		var e := mesh.edges[ei]
 		var n := Vector3.ZERO
 		for fi in e.faces:
 			n += mesh.faces[fi].normal
 		var off := n.normalized() * lift if n.length() > 1e-9 else Vector3.ZERO
-		var col := edge_color(e)
+		var col := edge_color(e, ei)
 		verts.append(mesh.vertices[e.v0] + off)
 		verts.append(mesh.vertices[e.v1] + off)
 		colors.append(col)

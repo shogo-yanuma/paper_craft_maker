@@ -1,5 +1,5 @@
 extends Control
-## メイン画面。M1: OBJ 読み込み → 前処理 → 3D 表示とメッシュ診断。
+## メイン画面。OBJ 読み込み → 前処理 → 自動展開 → 3D / 2D 表示。
 ##
 ## コマンドライン（開発用、`--` の後ろに指定）:
 ##   --open=<path>        起動時にモデルを開く
@@ -10,6 +10,7 @@ const SAMPLES := [
 	["家（五角形の妻壁）", "res://samples/house.obj"],
 	["L字ブロック（谷折りあり）", "res://samples/l_block.obj"],
 	["正二十面体", "res://samples/icosahedron.obj"],
+	["八角柱（Blender 書き出し）", "res://samples/test_model1.obj"],
 ]
 const MENU_OPEN := 0
 const MENU_RELOAD := 1
@@ -18,6 +19,8 @@ const MENU_QUIT := 99
 var _settings := MeshPipeline.Settings.new()
 var _raw: PCMesh
 var _mesh: PCMesh
+var _unfold_settings := Unfolder.Settings.new()
+var _unfold: UnfoldState
 var _current_path := ""
 
 var _mesh_view: MeshView
@@ -27,6 +30,9 @@ var _status: Label
 var _file_dialog: FileDialog
 var _merge_check: CheckBox
 var _angle_spin: SpinBox
+var _unfold_view: UnfoldView
+var _camera_2d: PanZoomCamera
+var _unfold_stats: RichTextLabel
 
 
 func _ready() -> void:
@@ -55,11 +61,16 @@ func _build_ui() -> void:
 
 	root.add_child(_build_menu())
 
+	var body := HBoxContainer.new()
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 0)
+	root.add_child(body)
 	var split := HSplitContainer.new()
-	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_child(split)
+	split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_child(split)
 	split.add_child(_build_3d_view())
-	split.add_child(_build_side_panel())
+	split.add_child(_build_2d_view())
+	body.add_child(_build_side_panel())
 
 	var status_bar := PanelContainer.new()
 	_status = Label.new()
@@ -104,6 +115,7 @@ func _build_menu() -> MenuBar:
 		match id:
 			0:
 				_camera.refit()
+				_camera_2d.refit()
 			1:
 				var checked := not view_menu.is_item_checked(1)
 				view_menu.set_item_checked(1, checked)
@@ -150,6 +162,35 @@ func _build_3d_view() -> Control:
 	return container
 
 
+func _build_2d_view() -> Control:
+	var container := SubViewportContainer.new()
+	container.stretch = true
+	container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	container.mouse_filter = Control.MOUSE_FILTER_STOP
+
+	var vp := SubViewport.new()
+	vp.disable_3d = true
+	vp.msaa_2d = Viewport.MSAA_4X
+	vp.transparent_bg = false
+	container.add_child(vp)
+
+	var bg := CanvasLayer.new()  # カメラに追従しない背景
+	bg.layer = -1
+	var bg_rect := ColorRect.new()
+	bg_rect.color = Color(0.20, 0.21, 0.24)
+	bg_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bg.add_child(bg_rect)
+	vp.add_child(bg)
+
+	_unfold_view = UnfoldView.new()
+	vp.add_child(_unfold_view)
+	_camera_2d = PanZoomCamera.new()
+	vp.add_child(_camera_2d)
+	_camera_2d.view_changed.connect(func() -> void: _unfold_view.set_zoom(_camera_2d.zoom.x))
+	return container
+
+
 func _build_side_panel() -> Control:
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(340, 0)
@@ -191,6 +232,33 @@ func _build_side_panel() -> Control:
 	box.add_child(row)
 
 	box.add_child(HSeparator.new())
+	box.add_child(_heading("展開"))
+	var row2 := HBoxContainer.new()
+	var lbl2 := Label.new()
+	lbl2.text = "これより急な折り目は切る"
+	lbl2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl2.tooltip_text = "曲げ角（平らなら 0°）。段ボールは鋭角に折れないため、この角度を超える辺は折らずに切り離します。"
+	lbl2.mouse_filter = Control.MOUSE_FILTER_PASS
+	row2.add_child(lbl2)
+	var fold_spin := SpinBox.new()
+	fold_spin.min_value = 0.0
+	fold_spin.max_value = 179.0
+	fold_spin.step = 1.0
+	fold_spin.value = _unfold_settings.max_fold_angle_deg
+	fold_spin.suffix = "°"
+	fold_spin.value_changed.connect(func(v: float) -> void:
+		_unfold_settings.max_fold_angle_deg = v
+		_run_unfold()
+	)
+	row2.add_child(fold_spin)
+	box.add_child(row2)
+	_unfold_stats = RichTextLabel.new()
+	_unfold_stats.bbcode_enabled = true
+	_unfold_stats.fit_content = true
+	_unfold_stats.scroll_active = false
+	box.add_child(_unfold_stats)
+
+	box.add_child(HSeparator.new())
 	box.add_child(_heading("メッシュ情報"))
 	_stats = RichTextLabel.new()
 	_stats.bbcode_enabled = true
@@ -200,12 +268,13 @@ func _build_side_panel() -> Control:
 	box.add_child(_stats)
 
 	box.add_child(HSeparator.new())
-	box.add_child(_heading("辺の凡例"))
+	box.add_child(_heading("凡例（3D）"))
 	var legend := RichTextLabel.new()
 	legend.bbcode_enabled = true
 	legend.fit_content = true
 	legend.scroll_active = false
 	legend.text = "\n".join([
+		_swatch(MeshView.COLOR_CUT, "切る辺（展開後）"),
 		_swatch(MeshView.COLOR_MOUNTAIN.lightened(0.5), "山折り（凸）"),
 		_swatch(MeshView.COLOR_VALLEY, "谷折り（凹）"),
 		_swatch(MeshView.COLOR_FLAT, "平ら（折り目なし）"),
@@ -216,9 +285,22 @@ func _build_side_panel() -> Control:
 	])
 	box.add_child(legend)
 
+	box.add_child(_heading("凡例（展開図）"))
+	var legend2 := RichTextLabel.new()
+	legend2.bbcode_enabled = true
+	legend2.fit_content = true
+	legend2.scroll_active = false
+	legend2.text = "\n".join([
+		_swatch(Color(0.85, 0.85, 0.85), "切り取り線（実線）"),
+		"[color=#%s]━ ・ ━[/color] 山折り（一点鎖線）" % UnfoldView.COLOR_MOUNTAIN.lightened(0.2).to_html(false),
+		"[color=#%s]━ ━ ━[/color] 谷折り（破線）" % UnfoldView.COLOR_VALLEY.lightened(0.3).to_html(false),
+		"数字 = パーツ番号（3D と同じ色）",
+	])
+	box.add_child(legend2)
+
 	box.add_child(HSeparator.new())
 	var help := Label.new()
-	help.text = "右/中ドラッグ: 回転\nShift + ドラッグ: 移動\nホイール: ズーム\nF: 全体表示\nOBJ ファイルのドラッグ＆ドロップで開けます"
+	help.text = "3D: 右/中ドラッグで回転、Shift + ドラッグで移動\n2D: 右/中ドラッグで移動\nホイール: ズーム　F: 全体表示\nOBJ ファイルのドラッグ＆ドロップで開けます"
 	help.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
 	box.add_child(help)
 	return panel
@@ -247,6 +329,8 @@ func load_model(path: String) -> void:
 	_reprocess()
 	_camera.fit(_mesh.get_aabb())
 	_set_status("読み込みました: " + path)
+	await get_tree().process_frame  # 2D ビューの大きさが決まってからフィット
+	_camera_2d.fit(_unfold_view.content_rect())
 
 
 func _reprocess() -> void:
@@ -254,8 +338,27 @@ func _reprocess() -> void:
 		return
 	var t0 := Time.get_ticks_msec()
 	_mesh = MeshPipeline.process(_raw, _settings)
-	_mesh_view.set_mesh(_mesh)
 	_update_stats(Time.get_ticks_msec() - t0)
+	_run_unfold()
+
+
+func _run_unfold() -> void:
+	if _mesh == null:
+		return
+	var t0 := Time.get_ticks_msec()
+	_unfold = Unfolder.unfold(_mesh, _unfold_settings)
+	var elapsed := Time.get_ticks_msec() - t0
+	_mesh_view.set_mesh(_mesh, _unfold)
+	_unfold_view.set_state(_unfold)
+	_unfold_view.set_zoom(_camera_2d.zoom.x)
+	var lines: PackedStringArray = [
+		"パーツ数: [b]%d[/b]" % _unfold.islands.size(),
+		"折る辺 %d / 切る辺 %d" % [_unfold.fold_edge_count(), _unfold.cut_edge_count()],
+	]
+	if not _unfold.skipped_faces.is_empty():
+		lines.append("[color=#ffb347]▲ 展開できなかった面: %d[/color]" % _unfold.skipped_faces.size())
+	lines.append("[color=#999999]展開時間 %d ms[/color]" % elapsed)
+	_unfold_stats.text = "\n".join(lines)
 
 
 func _update_stats(elapsed_ms: int) -> void:

@@ -1,0 +1,61 @@
+class_name PanZoomCamera
+extends Camera2D
+## 2D ビュー用カメラ。ホイール: カーソル位置を中心にズーム、右/中ドラッグ: 移動、F: 全体表示
+
+signal view_changed
+
+const MIN_ZOOM := 0.02
+const MAX_ZOOM := 200.0
+
+var _dragging := false
+var _fit_rect := Rect2(-500, -500, 1000, 1000)
+
+
+func fit(rect: Rect2) -> void:
+	_fit_rect = rect
+	var vp := get_viewport_rect().size
+	if rect.size.x <= 0.0 or rect.size.y <= 0.0 or vp.x <= 0.0:
+		return
+	var z := minf(vp.x / rect.size.x, vp.y / rect.size.y) * 0.9
+	zoom = Vector2.ONE * clampf(z, MIN_ZOOM, MAX_ZOOM)
+	position = rect.get_center()
+	view_changed.emit()
+
+
+func refit() -> void:
+	fit(_fit_rect)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		match mb.button_index:
+			MOUSE_BUTTON_WHEEL_UP:
+				if mb.pressed:
+					_zoom_at(mb.position, 1.15)
+			MOUSE_BUTTON_WHEEL_DOWN:
+				if mb.pressed:
+					_zoom_at(mb.position, 1.0 / 1.15)
+			MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
+				_dragging = mb.pressed
+	elif event is InputEventMouseMotion and _dragging:
+		position -= (event as InputEventMouseMotion).relative / zoom.x
+		view_changed.emit()
+	elif event is InputEventPanGesture:
+		position += (event as InputEventPanGesture).delta * 20.0 / zoom.x
+		view_changed.emit()
+	elif event is InputEventMagnifyGesture:
+		_zoom_at((event as InputEventMagnifyGesture).position, (event as InputEventMagnifyGesture).factor)
+	elif event is InputEventKey:
+		var k := event as InputEventKey
+		if k.pressed and not k.echo and k.keycode == KEY_F:
+			refit()
+
+
+func _zoom_at(screen_pos: Vector2, factor: float) -> void:
+	var half := get_viewport_rect().size * 0.5
+	var world := position + (screen_pos - half) / zoom.x
+	var z := clampf(zoom.x * factor, MIN_ZOOM, MAX_ZOOM)
+	zoom = Vector2.ONE * z
+	position = world - (screen_pos - half) / z
+	view_changed.emit()
