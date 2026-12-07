@@ -1,3 +1,6 @@
 .godot/
 /android/
 *.tmp
+
+# 作業用（書き出した PDF など）
+/tmp/
