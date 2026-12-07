@@ -60,7 +60,7 @@ static func face_color(index: int) -> Color:
 ## 展開済みならパーツの色（2D ビューと同じ）、未展開なら面ごとの色。
 func _face_color(fi: int) -> Color:
 	if _state != null and _state.face_island[fi] >= 0:
-		return UnfoldView.island_color(_state.face_island[fi]).lightened(0.15 * float(fi % 3)).darkened(0.12)
+		return PatternView.island_color(_state.face_island[fi]).lightened(0.15 * float(fi % 3)).darkened(0.12)
 	return face_color(fi)
 
 

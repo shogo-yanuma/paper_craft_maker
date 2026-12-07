@@ -1,0 +1,160 @@
+class_name Pattern
+extends RefCounted
+## 型紙（出力用の 2D 図形）。単位 mm、y 上向き、外側（仕上がり面）から見た図。
+## UnfoldState（どこで切るか）から PatternBuilder が作る。印刷・SVG 出力はこれを使う。
+
+enum FoldKind { MOUNTAIN, VALLEY }
+
+
+class Fold:
+	extends RefCounted
+	var a: Vector2
+	var b: Vector2
+	var kind: int = FoldKind.MOUNTAIN
+	## 曲げ角（度）
+	var angle_deg: float = 0.0
+	## のりしろの付け根の折り線か
+	var is_tab: bool = false
+
+
+class TextLabel:
+	extends RefCounted
+	var pos: Vector2
+	## 文字の向き（ラジアン, y 上向き座標）。常に読める向き（-90°〜90°）
+	var angle: float = 0.0
+	var text: String = ""
+	var size_mm: float = 4.0
+	## true = パーツ名（大きく表示）
+	var is_piece_name: bool = false
+
+
+class Piece:
+	extends RefCounted
+	var id: int = 0
+	var name: String = ""
+	var island_id: int = 0
+	## face_id → 厚み補正後の面の多角形
+	var faces: Dictionary = {}
+	## 切り取り線（外周）。通常 1 つ
+	var outlines: Array[PackedVector2Array] = []
+	## 内側の穴（これも切り取り線）
+	var holes: Array[PackedVector2Array] = []
+	## パーツ内部の切り込み（2 点の線分）
+	var slits: Array[PackedVector2Array] = []
+	var folds: Array[Fold] = []
+	var tabs: Array[PackedVector2Array] = []
+	var labels: Array[TextLabel] = []
+	## ローカル → シート座標（mm）
+	var transform: Transform2D = Transform2D.IDENTITY
+
+	func local_points() -> PackedVector2Array:
+		var pts := PackedVector2Array()
+		for o in outlines:
+			pts.append_array(o)
+		return pts
+
+	func local_bounds() -> Rect2:
+		return LayoutUtil.bounds(local_points())
+
+	func sheet_bounds() -> Rect2:
+		return LayoutUtil.bounds(transform * local_points())
+
+	## すべての図形に変換を焼き込む
+	func bake(xf: Transform2D) -> void:
+		for f in faces:
+			faces[f] = xf * (faces[f] as PackedVector2Array)
+		for i in outlines.size():
+			outlines[i] = xf * outlines[i]
+		for i in holes.size():
+			holes[i] = xf * holes[i]
+		for i in slits.size():
+			slits[i] = xf * slits[i]
+		for i in tabs.size():
+			tabs[i] = xf * tabs[i]
+		for fd in folds:
+			fd.a = xf * fd.a
+			fd.b = xf * fd.b
+		var rot := xf.get_rotation()
+		for lb in labels:
+			lb.pos = xf * lb.pos
+			# パーツ名は常に水平、辺番号は辺に沿って回す
+			lb.angle = 0.0 if lb.is_piece_name else Pattern.upright(lb.angle + rot)
+
+	func cut_length() -> float:
+		var total := 0.0
+		for o in outlines:
+			total += Pattern.perimeter(o)
+		for h in holes:
+			total += Pattern.perimeter(h)
+		for s in slits:
+			total += s[0].distance_to(s[1])
+		return total
+
+	func area() -> float:
+		var a := 0.0
+		for o in outlines:
+			a += absf(OverlapChecker.signed_area(o))
+		for h in holes:
+			a -= absf(OverlapChecker.signed_area(h))
+		return a
+
+
+var settings: PatternSettings
+## モデル単位 → mm
+var scale: float = 1.0
+var pieces: Array[Piece] = []
+## 統計・警告
+var dropped_tabs: int = 0
+var tab_count: int = 0
+var edge_label_count: int = 0
+
+
+func sheet_bounds() -> Rect2:
+	var r := Rect2()
+	for i in pieces.size():
+		var b := pieces[i].sheet_bounds()
+		r = b if i == 0 else r.merge(b)
+	return r
+
+
+func total_cut_length() -> float:
+	var t := 0.0
+	for p in pieces:
+		t += p.cut_length()
+	return t
+
+
+func total_area() -> float:
+	var a := 0.0
+	for p in pieces:
+		a += p.area()
+	return a
+
+
+static func perimeter(poly: PackedVector2Array) -> float:
+	var s := 0.0
+	for i in poly.size():
+		s += poly[i].distance_to(poly[(i + 1) % poly.size()])
+	return s
+
+
+## 文字が逆さまにならない角度（-90°〜90°）に正規化する。
+static func upright(angle: float) -> float:
+	var a := wrapf(angle, -PI, PI)
+	if a > PI / 2 + 1e-6:
+		a -= PI
+	elif a <= -PI / 2 + 1e-6:
+		a += PI
+	return a
+
+
+## パーツ名: A, B, …, Z, AA, AB, …
+static func piece_name(index: int) -> String:
+	var s := ""
+	var n := index
+	while true:
+		s = String.chr(65 + n % 26) + s
+		n = n / 26 - 1
+		if n < 0:
+			break
+	return s

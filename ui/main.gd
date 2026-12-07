@@ -1,9 +1,11 @@
 extends Control
-## メイン画面。OBJ 読み込み → 前処理 → 自動展開 → 3D / 2D 表示。
+## メイン画面。OBJ 読み込み → 前処理 → 自動展開 → 型紙生成 → 3D / 2D 表示。
 ##
 ## コマンドライン（開発用、`--` の後ろに指定）:
 ##   --open=<path>        起動時にモデルを開く
 ##   --screenshot=<path>  数フレーム後に画面を PNG 保存して終了
+##   --zoom-piece         （スクリーンショット用）2D ビューを最初のパーツに寄せる
+##   --board=<n>          段ボールの種類（プリセットの番号）
 
 const SAMPLES := [
 	["立方体（三角形・頂点未統合）", "res://samples/cube_tri_unwelded.obj"],
@@ -16,23 +18,32 @@ const MENU_OPEN := 0
 const MENU_RELOAD := 1
 const MENU_QUIT := 99
 
-var _settings := MeshPipeline.Settings.new()
+var _mesh_settings := MeshPipeline.Settings.new()
+var _unfold_settings := Unfolder.Settings.new()
+var _pattern_settings := PatternSettings.new()
+var _boards := BoardSpec.presets()
+
 var _raw: PCMesh
 var _mesh: PCMesh
-var _unfold_settings := Unfolder.Settings.new()
 var _unfold: UnfoldState
+var _pattern: Pattern
 var _current_path := ""
 
 var _mesh_view: MeshView
 var _camera: OrbitCamera
-var _stats: RichTextLabel
+var _pattern_view: PatternView
+var _camera_2d: PanZoomCamera
 var _status: Label
 var _file_dialog: FileDialog
-var _merge_check: CheckBox
-var _angle_spin: SpinBox
-var _unfold_view: UnfoldView
-var _camera_2d: PanZoomCamera
-var _unfold_stats: RichTextLabel
+
+var _board_option: OptionButton
+var _thickness_spin: SpinBox
+var _k_spin: SpinBox
+var _size_spin: SpinBox
+var _size_note: Label
+var _tab_spin: SpinBox
+var _pattern_stats: RichTextLabel
+var _mesh_stats: RichTextLabel
 
 
 func _ready() -> void:
@@ -41,24 +52,33 @@ func _ready() -> void:
 
 	var open_path: String = SAMPLES[0][1]
 	var screenshot := ""
+	var zoom_piece := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--open="):
 			open_path = arg.trim_prefix("--open=")
 		elif arg.begins_with("--screenshot="):
 			screenshot = arg.trim_prefix("--screenshot=")
-	load_model(open_path)
+		elif arg == "--zoom-piece":
+			zoom_piece = true
+		elif arg.begins_with("--board="):
+			var bi := clampi(arg.trim_prefix("--board=").to_int(), 0, _boards.size() - 1)
+			_board_option.select(bi)
+			_on_board_selected(bi)
+	await load_model(open_path)
+	if zoom_piece and _pattern != null and not _pattern.pieces.is_empty():
+		var b := _pattern.pieces[0].sheet_bounds()
+		_camera_2d.fit(Rect2(Vector2(b.position.x, -b.end.y), b.size * Vector2(0.55, 0.55)))
 	if not screenshot.is_empty():
 		_take_screenshot_and_quit(screenshot)
 
 
-# ---------------------------------------------------------------- UI 構築
+# ================================================================ UI 構築
 
 func _build_ui() -> void:
 	var root := VBoxContainer.new()
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.add_theme_constant_override("separation", 0)
 	add_child(root)
-
 	root.add_child(_build_menu())
 
 	var body := HBoxContainer.new()
@@ -94,13 +114,11 @@ func _build_menu() -> MenuBar:
 	bar.add_child(file_menu)
 	file_menu.add_item("OBJ を開く...", MENU_OPEN, KEY_MASK_CMD_OR_CTRL | KEY_O)
 	file_menu.add_item("再読み込み", MENU_RELOAD, KEY_F5)
-
 	var sample_menu := PopupMenu.new()
 	for i in SAMPLES.size():
 		sample_menu.add_item(SAMPLES[i][0], i)
 	sample_menu.id_pressed.connect(func(id: int) -> void: load_model(SAMPLES[id][1]))
 	file_menu.add_submenu_node_item("サンプル", sample_menu)
-
 	file_menu.add_separator()
 	file_menu.add_item("終了", MENU_QUIT, KEY_MASK_CMD_OR_CTRL | KEY_Q)
 	file_menu.id_pressed.connect(_on_file_menu)
@@ -109,17 +127,23 @@ func _build_menu() -> MenuBar:
 	view_menu.name = "表示"
 	bar.add_child(view_menu)
 	view_menu.add_item("全体を表示 (F)", 0)
-	view_menu.add_check_item("辺を表示", 1)
+	view_menu.add_check_item("3D の辺を表示", 1)
 	view_menu.set_item_checked(1, true)
+	view_menu.add_check_item("型紙の文字を表示", 2)
+	view_menu.set_item_checked(2, true)
 	view_menu.id_pressed.connect(func(id: int) -> void:
 		match id:
 			0:
 				_camera.refit()
 				_camera_2d.refit()
-			1:
-				var checked := not view_menu.is_item_checked(1)
-				view_menu.set_item_checked(1, checked)
-				_mesh_view.show_edges = checked
+			1, 2:
+				var on := not view_menu.is_item_checked(id)
+				view_menu.set_item_checked(id, on)
+				if id == 1:
+					_mesh_view.show_edges = on
+				else:
+					_pattern_view.show_labels = on
+					_pattern_view.queue_redraw()
 	)
 	return bar
 
@@ -129,7 +153,6 @@ func _build_3d_view() -> Control:
 	container.stretch = true
 	container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	container.mouse_filter = Control.MOUSE_FILTER_STOP
-
 	var vp := SubViewport.new()
 	vp.own_world_3d = true
 	vp.msaa_3d = Viewport.MSAA_4X
@@ -144,7 +167,6 @@ func _build_3d_view() -> Control:
 	var we := WorldEnvironment.new()
 	we.environment = env
 	vp.add_child(we)
-
 	var light := DirectionalLight3D.new()
 	light.rotation = Vector3(deg_to_rad(-50), deg_to_rad(35), 0)
 	light.light_energy = 1.1
@@ -156,7 +178,6 @@ func _build_3d_view() -> Control:
 
 	_camera = OrbitCamera.new()
 	vp.add_child(_camera)
-
 	_mesh_view = MeshView.new()
 	vp.add_child(_mesh_view)
 	return container
@@ -167,11 +188,9 @@ func _build_2d_view() -> Control:
 	container.stretch = true
 	container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	container.mouse_filter = Control.MOUSE_FILTER_STOP
-
 	var vp := SubViewport.new()
 	vp.disable_3d = true
 	vp.msaa_2d = Viewport.MSAA_4X
-	vp.transparent_bg = false
 	container.add_child(vp)
 
 	var bg := CanvasLayer.new()  # カメラに追従しない背景
@@ -183,126 +202,152 @@ func _build_2d_view() -> Control:
 	bg.add_child(bg_rect)
 	vp.add_child(bg)
 
-	_unfold_view = UnfoldView.new()
-	vp.add_child(_unfold_view)
+	_pattern_view = PatternView.new()
+	vp.add_child(_pattern_view)
 	_camera_2d = PanZoomCamera.new()
 	vp.add_child(_camera_2d)
-	_camera_2d.view_changed.connect(func() -> void: _unfold_view.set_zoom(_camera_2d.zoom.x))
+	_camera_2d.view_changed.connect(func() -> void: _pattern_view.set_zoom(_camera_2d.zoom.x))
 	return container
 
 
 func _build_side_panel() -> Control:
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(340, 0)
+	panel.custom_minimum_size = Vector2(360, 0)
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	panel.add_child(scroll)
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	box.add_theme_constant_override("separation", 8)
+	box.add_theme_constant_override("separation", 6)
 	scroll.add_child(box)
 
-	box.add_child(_heading("前処理"))
-	_merge_check = CheckBox.new()
-	_merge_check.text = "同一平面の面を 1 枚にまとめる"
-	_merge_check.button_pressed = _settings.merge_coplanar
-	_merge_check.toggled.connect(func(on: bool) -> void:
-		_settings.merge_coplanar = on
-		_angle_spin.editable = on
-		_reprocess()
-	)
-	box.add_child(_merge_check)
+	# ---- 段ボールとサイズ
+	box.add_child(_heading("段ボールとサイズ"))
+	_board_option = OptionButton.new()
+	for b in _boards:
+		_board_option.add_item(b.name)
+	_board_option.add_item("カスタム")
+	_board_option.item_selected.connect(_on_board_selected)
+	box.add_child(_row("段ボールの種類", _board_option))
 
-	var row := HBoxContainer.new()
-	var lbl := Label.new()
-	lbl.text = "同一平面とみなす角度"
-	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(lbl)
-	_angle_spin = SpinBox.new()
-	_angle_spin.min_value = 0.0
-	_angle_spin.max_value = 20.0
-	_angle_spin.step = 0.1
-	_angle_spin.value = _settings.coplanar_angle_deg
-	_angle_spin.suffix = "°"
-	_angle_spin.value_changed.connect(func(v: float) -> void:
-		_settings.coplanar_angle_deg = v
-		_reprocess()
+	_thickness_spin = _spin(0.0, 15.0, 0.1, _pattern_settings.board.thickness_mm, " mm")
+	_thickness_spin.value_changed.connect(func(v: float) -> void:
+		_custom_board().thickness_mm = v
+		_rebuild_pattern()
 	)
-	row.add_child(_angle_spin)
-	box.add_child(row)
+	box.add_child(_row("板厚", _thickness_spin, "段ボールの厚み。ノギスで測るのが確実です。"))
 
+	_k_spin = _spin(0.0, 0.5, 0.01, _pattern_settings.board.k_factor, "")
+	_k_spin.value_changed.connect(func(v: float) -> void:
+		_custom_board().k_factor = v
+		_rebuild_pattern()
+	)
+	box.add_child(_row("中立面係数 K", _k_spin,
+		"折り代補正の係数。曲げても長さが変わらない層の位置（内側から K×板厚）。\nM4 のテストピースで実測して合わせます。"))
+
+	var comp := CheckBox.new()
+	comp.text = "板厚を補正する（突き合わせ・折り代）"
+	comp.button_pressed = _pattern_settings.compensate_thickness
+	comp.toggled.connect(func(on: bool) -> void:
+		_pattern_settings.compensate_thickness = on
+		_rebuild_pattern()
+	)
+	box.add_child(comp)
+
+	_size_spin = _spin(10.0, 3000.0, 1.0, _pattern_settings.target_size_mm, " mm")
+	_size_spin.value_changed.connect(func(v: float) -> void:
+		_pattern_settings.target_size_mm = v
+		_rebuild_pattern()
+	)
+	box.add_child(_row("完成サイズ（最大辺）", _size_spin))
+	_size_note = _note("")
+	box.add_child(_size_note)
+
+	# ---- 接合
+	box.add_child(HSeparator.new())
+	box.add_child(_heading("接合"))
+	var joint := OptionButton.new()
+	joint.add_item("のりしろ（タブ）", PatternSettings.Joint.GLUE_TAB)
+	joint.add_item("突き合わせ（ホットボンド）", PatternSettings.Joint.BUTT)
+	joint.item_selected.connect(func(i: int) -> void:
+		_pattern_settings.joint = joint.get_item_id(i)
+		_tab_spin.editable = _pattern_settings.joint == PatternSettings.Joint.GLUE_TAB
+		_rebuild_pattern()
+	)
+	box.add_child(_row("接合方法", joint))
+	_tab_spin = _spin(3.0, 50.0, 1.0, _pattern_settings.tab_width_mm, " mm")
+	_tab_spin.value_changed.connect(func(v: float) -> void:
+		_pattern_settings.tab_width_mm = v
+		_rebuild_pattern()
+	)
+	box.add_child(_row("のりしろの幅", _tab_spin))
+	var label_spin := _spin(1.5, 20.0, 0.5, _pattern_settings.label_size_mm, " mm")
+	label_spin.value_changed.connect(func(v: float) -> void:
+		_pattern_settings.label_size_mm = v
+		_rebuild_pattern()
+	)
+	box.add_child(_row("辺番号の文字の高さ", label_spin))
+
+	# ---- 展開
 	box.add_child(HSeparator.new())
 	box.add_child(_heading("展開"))
-	var row2 := HBoxContainer.new()
-	var lbl2 := Label.new()
-	lbl2.text = "これより急な折り目は切る"
-	lbl2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl2.tooltip_text = "曲げ角（平らなら 0°）。段ボールは鋭角に折れないため、この角度を超える辺は折らずに切り離します。"
-	lbl2.mouse_filter = Control.MOUSE_FILTER_PASS
-	row2.add_child(lbl2)
-	var fold_spin := SpinBox.new()
-	fold_spin.min_value = 0.0
-	fold_spin.max_value = 179.0
-	fold_spin.step = 1.0
-	fold_spin.value = _unfold_settings.max_fold_angle_deg
-	fold_spin.suffix = "°"
+	var fold_spin := _spin(0.0, 179.0, 1.0, _unfold_settings.max_fold_angle_deg, "°")
 	fold_spin.value_changed.connect(func(v: float) -> void:
 		_unfold_settings.max_fold_angle_deg = v
 		_run_unfold()
 	)
-	row2.add_child(fold_spin)
-	box.add_child(row2)
-	_unfold_stats = RichTextLabel.new()
-	_unfold_stats.bbcode_enabled = true
-	_unfold_stats.fit_content = true
-	_unfold_stats.scroll_active = false
-	box.add_child(_unfold_stats)
+	box.add_child(_row("これより急な折り目は切る", fold_spin,
+		"曲げ角（平らなら 0°）。段ボールは鋭角に折れないため、この角度を超える辺は折らずに切り離します。"))
 
+	# ---- 型紙の情報
 	box.add_child(HSeparator.new())
-	box.add_child(_heading("メッシュ情報"))
-	_stats = RichTextLabel.new()
-	_stats.bbcode_enabled = true
-	_stats.fit_content = true
-	_stats.scroll_active = false
-	_stats.selection_enabled = true
-	box.add_child(_stats)
+	box.add_child(_heading("型紙"))
+	_pattern_stats = _rich()
+	box.add_child(_pattern_stats)
 
+	# ---- 前処理
 	box.add_child(HSeparator.new())
-	box.add_child(_heading("凡例（3D）"))
-	var legend := RichTextLabel.new()
-	legend.bbcode_enabled = true
-	legend.fit_content = true
-	legend.scroll_active = false
+	box.add_child(_heading("前処理"))
+	var merge := CheckBox.new()
+	merge.text = "同一平面の面を 1 枚にまとめる"
+	merge.button_pressed = _mesh_settings.merge_coplanar
+	var angle_spin := _spin(0.0, 20.0, 0.1, _mesh_settings.coplanar_angle_deg, "°")
+	merge.toggled.connect(func(on: bool) -> void:
+		_mesh_settings.merge_coplanar = on
+		angle_spin.editable = on
+		_reprocess()
+	)
+	angle_spin.value_changed.connect(func(v: float) -> void:
+		_mesh_settings.coplanar_angle_deg = v
+		_reprocess()
+	)
+	box.add_child(merge)
+	box.add_child(_row("同一平面とみなす角度", angle_spin))
+	_mesh_stats = _rich()
+	box.add_child(_mesh_stats)
+
+	# ---- 凡例
+	box.add_child(HSeparator.new())
+	box.add_child(_heading("凡例"))
+	var legend := _rich()
 	legend.text = "\n".join([
-		_swatch(MeshView.COLOR_CUT, "切る辺（展開後）"),
+		"[b]型紙[/b]",
+		_swatch(Color(0.9, 0.9, 0.9), "切り取り線（実線）"),
+		"[color=#%s]━ ・ ━[/color] 山折り（一点鎖線）" % PatternView.COLOR_MOUNTAIN.lightened(0.2).to_html(false),
+		"[color=#%s]━ ━ ━[/color] 谷折り（破線）" % PatternView.COLOR_VALLEY.lightened(0.3).to_html(false),
+		"[color=#%s]■[/color] のりしろ" % PatternView.COLOR_TAB.to_html(false),
+		"A, B… = パーツ名　1, 2… = 貼り合わせる辺の番号",
+		"[b]3D[/b]",
+		_swatch(MeshView.COLOR_CUT, "切る辺"),
 		_swatch(MeshView.COLOR_MOUNTAIN.lightened(0.5), "山折り（凸）"),
 		_swatch(MeshView.COLOR_VALLEY, "谷折り（凹）"),
-		_swatch(MeshView.COLOR_FLAT, "平ら（折り目なし）"),
-		_swatch(MeshView.COLOR_BOUNDARY, "境界辺（穴が開いている）"),
-		_swatch(MeshView.COLOR_NON_MANIFOLD, "非多様体辺（3 面以上が接続）"),
+		_swatch(MeshView.COLOR_BOUNDARY, "境界辺（穴）"),
+		_swatch(MeshView.COLOR_NON_MANIFOLD, "非多様体辺（3 面以上）"),
 		_swatch(MeshView.COLOR_INCONSISTENT, "面の向きが不揃い"),
 		"[color=#d94040]■[/color] 赤い面 = 裏面が見えている",
 	])
 	box.add_child(legend)
-
-	box.add_child(_heading("凡例（展開図）"))
-	var legend2 := RichTextLabel.new()
-	legend2.bbcode_enabled = true
-	legend2.fit_content = true
-	legend2.scroll_active = false
-	legend2.text = "\n".join([
-		_swatch(Color(0.85, 0.85, 0.85), "切り取り線（実線）"),
-		"[color=#%s]━ ・ ━[/color] 山折り（一点鎖線）" % UnfoldView.COLOR_MOUNTAIN.lightened(0.2).to_html(false),
-		"[color=#%s]━ ━ ━[/color] 谷折り（破線）" % UnfoldView.COLOR_VALLEY.lightened(0.3).to_html(false),
-		"数字 = パーツ番号（3D と同じ色）",
-	])
-	box.add_child(legend2)
-
-	box.add_child(HSeparator.new())
-	var help := Label.new()
-	help.text = "3D: 右/中ドラッグで回転、Shift + ドラッグで移動\n2D: 右/中ドラッグで移動\nホイール: ズーム　F: 全体表示\nOBJ ファイルのドラッグ＆ドロップで開けます"
-	help.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
-	box.add_child(help)
+	box.add_child(_note("3D: 右/中ドラッグで回転、Shift + ドラッグで移動\n2D: 右/中ドラッグで移動\nホイール: ズーム　F: 全体表示\nOBJ ファイルのドラッグ＆ドロップで開けます"))
 	return panel
 
 
@@ -313,11 +358,75 @@ func _heading(text: String) -> Label:
 	return l
 
 
+func _note(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_color_override("font_color", Color(0.65, 0.65, 0.65))
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	return l
+
+
+func _rich() -> RichTextLabel:
+	var r := RichTextLabel.new()
+	r.bbcode_enabled = true
+	r.fit_content = true
+	r.scroll_active = false
+	r.selection_enabled = true
+	return r
+
+
+func _spin(lo: float, hi: float, step: float, value: float, suffix: String) -> SpinBox:
+	var s := SpinBox.new()
+	s.min_value = lo
+	s.max_value = hi
+	s.step = step
+	s.value = value
+	s.suffix = suffix
+	s.custom_minimum_size.x = 110
+	return s
+
+
+func _row(text: String, control: Control, tooltip := "") -> HBoxContainer:
+	var row := HBoxContainer.new()
+	var l := Label.new()
+	l.text = text
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if not tooltip.is_empty():
+		l.text += " ⓘ"
+		l.tooltip_text = tooltip
+		l.mouse_filter = Control.MOUSE_FILTER_PASS
+		control.tooltip_text = tooltip
+	row.add_child(l)
+	row.add_child(control)
+	return row
+
+
 func _swatch(c: Color, text: String) -> String:
 	return "[color=#%s]━━[/color] %s" % [c.to_html(false), text]
 
 
-# ---------------------------------------------------------------- 処理
+# ================================================================ 段ボール設定
+
+func _on_board_selected(index: int) -> void:
+	if index < _boards.size():
+		var b := _boards[index]
+		_pattern_settings.board = BoardSpec.make(b.name, b.thickness_mm, b.k_factor)
+		_thickness_spin.set_value_no_signal(b.thickness_mm)
+		_k_spin.set_value_no_signal(b.k_factor)
+	_rebuild_pattern()
+
+
+## 値を手で変えたら「カスタム」に切り替える
+func _custom_board() -> BoardSpec:
+	var custom_index := _boards.size()
+	if _board_option.selected != custom_index:
+		_board_option.select(custom_index)
+		var b := _pattern_settings.board
+		_pattern_settings.board = BoardSpec.make("カスタム", b.thickness_mm, b.k_factor)
+	return _pattern_settings.board
+
+
+# ================================================================ 処理
 
 func load_model(path: String) -> void:
 	var raw := ObjImporter.load_file(path)
@@ -326,69 +435,77 @@ func load_model(path: String) -> void:
 		return
 	_raw = raw
 	_current_path = path
+	_pattern_settings.target_size_mm = PatternSettings.guess_target_size(raw)
+	_size_spin.set_value_no_signal(_pattern_settings.target_size_mm)
 	_reprocess()
 	_camera.fit(_mesh.get_aabb())
 	_set_status("読み込みました: " + path)
 	await get_tree().process_frame  # 2D ビューの大きさが決まってからフィット
-	_camera_2d.fit(_unfold_view.content_rect())
+	_camera_2d.fit(_pattern_view.content_rect())
 
 
 func _reprocess() -> void:
 	if _raw == null:
 		return
-	var t0 := Time.get_ticks_msec()
-	_mesh = MeshPipeline.process(_raw, _settings)
-	_update_stats(Time.get_ticks_msec() - t0)
+	_mesh = MeshPipeline.process(_raw, _mesh_settings)
+	_update_mesh_stats()
 	_run_unfold()
 
 
 func _run_unfold() -> void:
 	if _mesh == null:
 		return
-	var t0 := Time.get_ticks_msec()
 	_unfold = Unfolder.unfold(_mesh, _unfold_settings)
-	var elapsed := Time.get_ticks_msec() - t0
 	_mesh_view.set_mesh(_mesh, _unfold)
-	_unfold_view.set_state(_unfold)
-	_unfold_view.set_zoom(_camera_2d.zoom.x)
+	_rebuild_pattern()
+
+
+func _rebuild_pattern() -> void:
+	if _unfold == null:
+		return
+	var t0 := Time.get_ticks_msec()
+	_pattern = PatternBuilder.build(_unfold, _pattern_settings)
+	var ms := Time.get_ticks_msec() - t0
+	_pattern_view.set_pattern(_pattern)
+	_pattern_view.set_zoom(_camera_2d.zoom.x)
+
+	var size := _mesh.get_aabb().size * _pattern.scale
+	_size_note.text = "完成寸法: %.0f × %.0f × %.0f mm（モデル単位の %s 倍）" % [size.x, size.y, size.z, str(snappedf(_pattern.scale, 0.001))]
+
+	var sheet := _pattern.sheet_bounds().size
 	var lines: PackedStringArray = [
-		"パーツ数: [b]%d[/b]" % _unfold.islands.size(),
+		"パーツ [b]%d[/b] 枚、貼り合わせ辺 %d 組" % [_pattern.pieces.size(), _pattern.edge_label_count],
 		"折る辺 %d / 切る辺 %d" % [_unfold.fold_edge_count(), _unfold.cut_edge_count()],
 	]
+	if _pattern_settings.joint == PatternSettings.Joint.GLUE_TAB:
+		lines.append("のりしろ %d 枚" % _pattern.tab_count)
+		if _pattern.dropped_tabs > 0:
+			lines.append("[color=#ffb347]▲ のりしろを付けられなかった辺: %d（突き合わせで接着）[/color]" % _pattern.dropped_tabs)
+	lines.append("切る長さの合計: %.2f m" % (_pattern.total_cut_length() / 1000.0))
+	lines.append("段ボールの面積: %.0f cm²（並べた範囲 %.0f × %.0f mm）" % [_pattern.total_area() / 100.0, sheet.x, sheet.y])
 	if not _unfold.skipped_faces.is_empty():
 		lines.append("[color=#ffb347]▲ 展開できなかった面: %d[/color]" % _unfold.skipped_faces.size())
-	lines.append("[color=#999999]展開時間 %d ms[/color]" % elapsed)
-	_unfold_stats.text = "\n".join(lines)
+	lines.append("[color=#999999]型紙の生成 %d ms[/color]" % ms)
+	_pattern_stats.text = "\n".join(lines)
 
 
-func _update_stats(elapsed_ms: int) -> void:
+func _update_mesh_stats() -> void:
 	var s := _mesh.get_stats()
 	var n := _mesh.notes
-	var size := _mesh.get_aabb().size
 	var lines: PackedStringArray = [
 		"[b]%s[/b]" % _current_path.get_file(),
-		"寸法: %.1f × %.1f × %.1f" % [size.x, size.y, size.z],
-		"",
 		"元データ: 頂点 %d / 面 %d" % [n.get("source_vertices", 0), n.get("source_faces", 0)],
-		"前処理後: 頂点 %d / 面 %d / 辺 %d" % [s.vertices, s.faces, s.edges],
-		"　三角形換算 %d、最大 %d 角形" % [s.triangles, s.max_face_vertices],
-		"　統合した頂点 %d、まとめた面グループ %d" % [n.get("welded_vertices", 0), n.get("merged_groups", 0)],
-		"",
+		"前処理後: 頂点 %d / 面 %d / 辺 %d（最大 %d 角形）" % [s.vertices, s.faces, s.edges, s.max_face_vertices],
 		"折り目: 山 %d / 谷 %d / 平ら %d" % [s.mountain_edges, s.valley_edges, s.flat_edges],
-		"表面積: %.1f" % s.total_area,
-		"",
 		_check_line("境界辺（穴）", s.boundary_edges),
 		_check_line("非多様体辺", s.non_manifold_edges),
 		_check_line("向きが不揃いな辺", s.inconsistent_edges),
 		_check_line("退化した面", s.degenerate_faces + n.get("removed_degenerate_faces", 0)),
-		_check_line("重複面（除去済み）", n.get("removed_duplicate_faces", 0)),
 		_check_line("統合できなかった面グループ", n.get("merge_failed_groups", 0)),
-		"",
-		"[color=#999999]処理時間 %d ms[/color]" % elapsed_ms,
 	]
 	if s.faces > 300:
 		lines.append("[color=#ffb347]▲ 面が多すぎます。段ボール工作には 300 面以下を推奨します[/color]")
-	_stats.text = "\n".join(lines)
+	_mesh_stats.text = "\n".join(lines)
 
 
 func _check_line(label: String, count: int) -> String:

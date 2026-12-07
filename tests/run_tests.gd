@@ -15,6 +15,11 @@ func _initialize() -> void:
 
 	for f in files:
 		var script: GDScript = load("res://tests/" + f)
+		if script == null or not script.can_instantiate():
+			total += 1
+			failed += 1
+			print("  FAIL  ", f, " (スクリプトを読み込めません)")
+			continue
 		var inst: TestCase = script.new()
 		for m in inst.get_method_list():
 			var name: String = m["name"]

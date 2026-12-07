@@ -3,7 +3,7 @@
 3D ポリゴンモデルを段ボール工作用の型紙に変換するツール（Godot 4.7 / GDScript）。
 設計は [docs/DESIGN.md](docs/DESIGN.md) を参照。
 
-## 現在の状態: M2
+## 現在の状態: M3
 
 - OBJ 読み込み（多角形面・UV・負のインデックス対応）
 - 前処理: 頂点統合 → 同一平面の面の統合 → 未使用頂点の除去
@@ -11,6 +11,8 @@
 - **自動展開**: 貪欲な島成長法（曲げ角が小さく長い辺を優先して折る）、重なり検出でパーツ分割、
   急すぎる折り目（既定 120° 超）は切る
 - **3D / 2D ビュー**: パーツごとに同じ色で表示、切る辺を 3D で強調、2D は切り取り線・山折り・谷折りを線種で区別
+- **段ボール型紙（mm）**: 段ボールの種類・完成サイズ指定、板厚補正（突き合わせ・折り代）、
+  のりしろ / 突き合わせ、貼り合わせ辺の番号、パーツ名、切る長さ・面積の集計（補正式は DESIGN.md 3.3）
 
 ## 実行
 
@@ -28,6 +30,7 @@ $G --headless --path . -s res://tests/run_tests.gd
 # モデルを指定して起動 / スクリーンショットを撮って終了
 $G --path . -- --open=res://samples/house.obj
 $G --path . -- --open=res://samples/house.obj --screenshot=out.png
+$G --path . -- --open=res://samples/l_block.obj --board=1 --zoom-piece --screenshot=out.png
 ```
 
 ## 構成
@@ -35,8 +38,11 @@ $G --path . -- --open=res://samples/house.obj --screenshot=out.png
 ```
 core/mesh/    PCMesh（多角形メッシュ）, 頂点統合, 同一平面統合, 前処理パイプライン
 core/unfold/  自動展開（Unfolder）, 展開結果（UnfoldState / PCIsland）, 重なり判定
+core/board/   段ボール仕様と板厚補正の計算（BoardSpec）
+core/pattern/ 型紙（Pattern）の生成: 厚み補正, のりしろ, 外周, 辺番号
+core/layout/  パーツの向きそろえと簡易配置
 io/import/    OBJ 読み込み
-ui/           メイン画面, 3D ビュー（オービットカメラ, メッシュ表示）, 2D 展開図ビュー
+ui/           メイン画面, 3D ビュー（オービットカメラ, メッシュ表示）, 2D 型紙ビュー
 samples/      テスト用モデル（.gdignore で Godot のインポート対象外）
 tests/        最小テストランナー（test_*.gd の test_* メソッドを実行）
 ```

@@ -139,18 +139,21 @@ static func _grow_island(state: UnfoldState, seed: int, costs: PackedFloat32Arra
 
 
 ## 面をその平面上の 2D 座標（等長）に写す。外側から見て反時計回りのまま。
-static func local_coords(mesh: PCMesh, face_id: int) -> PackedVector2Array:
-	return PolygonUtil.project_to_plane(mesh.face_points(face_id), mesh.faces[face_id].normal)
+static func local_coords(mesh: PCMesh, face_id: int, scale := 1.0) -> PackedVector2Array:
+	var pts := PolygonUtil.project_to_plane(mesh.face_points(face_id), mesh.faces[face_id].normal)
+	if scale != 1.0:
+		pts = Transform2D().scaled(Vector2(scale, scale)) * pts
+	return pts
 
 
 ## child を、親と共有する辺 edge_index に沿って親の 2D 座標系に配置する。
-static func place_child(mesh: PCMesh, child: int, edge_index: int, parent: int, parent_poly: PackedVector2Array) -> PackedVector2Array:
+static func place_child(mesh: PCMesh, child: int, edge_index: int, parent: int, parent_poly: PackedVector2Array, scale := 1.0) -> PackedVector2Array:
 	var e := mesh.edges[edge_index]
 	var pverts := mesh.faces[parent].verts
 	var cverts := mesh.faces[child].verts
 	var pa := parent_poly[pverts.find(e.v0)]
 	var pb := parent_poly[pverts.find(e.v1)]
-	var local := local_coords(mesh, child)
+	var local := local_coords(mesh, child, scale)
 	var la := local[cverts.find(e.v0)]
 	var lb := local[cverts.find(e.v1)]
 	var rot := (pb - pa).angle() - (lb - la).angle()
@@ -160,52 +163,14 @@ static func place_child(mesh: PCMesh, child: int, edge_index: int, parent: int, 
 
 ## 外接矩形が最小になる向きに回転し、横長にして原点に寄せる。
 static func _orient_island(isl: PCIsland) -> void:
-	var hull := Geometry2D.convex_hull(isl.local_points())
-	var best_angle := 0.0
-	var best_area := INF
-	for i in range(hull.size() - 1):
-		var a := (hull[i + 1] - hull[i]).angle()
-		var r := _rotated_bounds(hull, -a)
-		if r.get_area() < best_area:
-			best_area = r.get_area()
-			best_angle = -a
-	var rb := _rotated_bounds(hull, best_angle)
-	if rb.size.y > rb.size.x:
-		best_angle += PI / 2
-	isl.bake_local(Transform2D(best_angle, Vector2.ZERO))
-	var b := isl.local_bounds()
-	isl.bake_local(Transform2D(0.0, -b.position))
+	isl.bake_local(LayoutUtil.normalize_transform(isl.local_points()))
 
 
-static func _rotated_bounds(pts: PackedVector2Array, angle: float) -> Rect2:
-	var r := Rect2(pts[0].rotated(angle), Vector2.ZERO)
-	for p in pts:
-		r = r.expand(p.rotated(angle))
-	return r
-
-
-## 簡易配置: 高さ順に左から並べ、幅を超えたら次の段へ。（本格的な配置は M6）
+## 簡易配置（本格的な配置は M6）
 static func _shelf_layout(state: UnfoldState, spacing: float) -> void:
-	var total_area := 0.0
-	var order: Array[PCIsland] = state.islands.duplicate()
-	for isl in order:
-		total_area += isl.local_bounds().get_area()
-	order.sort_custom(func(a: PCIsland, b: PCIsland) -> bool:
-		return a.local_bounds().size.y > b.local_bounds().size.y)
-	var max_w := 0.0
-	for isl in order:
-		max_w = maxf(max_w, isl.local_bounds().size.x)
-	var row_width := maxf(max_w, sqrt(total_area) * 1.6)
-
-	var x := 0.0
-	var y := 0.0
-	var row_h := 0.0
-	for isl in order:
-		var size := isl.local_bounds().size
-		if x > 0.0 and x + size.x > row_width:
-			x = 0.0
-			y -= row_h + spacing  # y 上向き座標なので下の段はマイナス
-			row_h = 0.0
-		isl.transform = Transform2D(0.0, Vector2(x, y - size.y))
-		x += size.x + spacing
-		row_h = maxf(row_h, size.y)
+	var sizes: Array[Vector2] = []
+	for isl in state.islands:
+		sizes.append(isl.local_bounds().size)
+	var pos := LayoutUtil.shelf_positions(sizes, spacing)
+	for i in state.islands.size():
+		state.islands[i].transform = Transform2D(0.0, pos[i])
