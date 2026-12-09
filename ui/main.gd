@@ -23,6 +23,8 @@ const SAMPLES := [
 	["L字ブロック（谷折りあり）", "res://samples/l_block.obj"],
 	["正二十面体", "res://samples/icosahedron.obj"],
 	["八角柱（Blender 書き出し）", "res://samples/test_model1.obj"],
+	["箱ロボット（6 部位）", "res://samples/robot_boxes.obj"],
+	["箱ロボット 500mm・3mm 板（プロジェクト: 分割・板の配置済み）", "res://samples/robot_boxes_500mm.pcm"],
 ]
 const MENU_OPEN := 0
 const MENU_RELOAD := 1
@@ -265,7 +267,7 @@ func _build_menu() -> MenuBar:
 	var sample_menu := PopupMenu.new()
 	for i in SAMPLES.size():
 		sample_menu.add_item(SAMPLES[i][0], i)
-	sample_menu.id_pressed.connect(func(id: int) -> void: load_model(SAMPLES[id][1]))
+	sample_menu.id_pressed.connect(func(id: int) -> void: open_path(SAMPLES[id][1]))
 	file_menu.add_submenu_node_item("サンプル", sample_menu)
 	file_menu.add_separator()
 	file_menu.add_item("型紙を PDF で書き出す...", MENU_EXPORT_PDF, KEY_MASK_CMD_OR_CTRL | KEY_P)
