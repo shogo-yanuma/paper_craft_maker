@@ -290,7 +290,8 @@ func _build_menu() -> MenuBar:
 	edit_menu.add_item("選択を解除", 5, KEY_ESCAPE)
 	edit_menu.add_separator()
 	edit_menu.add_item("大きいパーツを分割する", 7)
-	edit_menu.add_item("選んだパーツを回す（板の配置）", 6, KEY_R)
+	edit_menu.add_item("選んだパーツを 90° 回す・右回り（板の配置）", 6, KEY_R)
+	edit_menu.add_item("選んだパーツを 90° 回す・左回り（板の配置）", 9, KEY_MASK_SHIFT | KEY_R)
 	edit_menu.add_item("板の配置を自動で並べ直す", 8)
 	edit_menu.id_pressed.connect(func(id: int) -> void:
 		match id:
@@ -300,7 +301,8 @@ func _build_menu() -> MenuBar:
 			3: _flip_selected_tab()
 			4: _auto_unfold_action()
 			5: _select(-1, -1)
-			6: _rotate_selected_piece()
+			6: _rotate_selected_piece(-PI / 2)
+			9: _rotate_selected_piece(PI / 2)
 			7: _split_action()
 			8: _reset_placements()
 	)
@@ -734,7 +736,7 @@ func _build_side_panel() -> Control:
 	bsvg.pressed.connect(func() -> void: _on_file_menu(MENU_EXPORT_BOARD_SVG))
 	board_btns.add_child(bsvg)
 	box.add_child(board_btns)
-	box.add_child(_note("「板の配置」タブでパーツをドラッグして動かせます。R: 回す\n動かすと、全部のパーツがその位置に固定されます。"))
+	box.add_child(_note("「板の配置」タブでパーツをドラッグして動かせます。\nR: 90° 右回り　Shift+R: 90° 左回り（2 回で 180°、段目の向きはそのまま）\n動かすと、全部のパーツがその位置に固定されます。"))
 
 	# ---- 印刷
 	box.add_child(HSeparator.new())
@@ -1320,8 +1322,9 @@ func _on_board_released(world: Vector2, moved: bool) -> void:
 	_commit_placement(pi, t[0], t[1], "パーツを動かしました")
 
 
-## 選んだパーツを回す。段目をそろえる設定なら 180°（段目の向きを保つ）、そうでなければ 90°
-func _rotate_selected_piece() -> void:
+## 選んだパーツを回す（angle: 板の座標でのラジアン、負 = 右回り）。
+## 90° 回すと段目が板とずれるので、段目をそろえる設定なら黄色の枠と「確認」の警告で知らせる
+func _rotate_selected_piece(angle := -PI / 2) -> void:
 	if _board_layout == null or _sel_island < 0:
 		_edit_message.text = "回すパーツを選んでください"
 		return
@@ -1329,7 +1332,8 @@ func _rotate_selected_piece() -> void:
 	if pl == null:
 		return
 	var pc := _pattern.pieces[pl.piece]
-	var angle := PI if _board_settings.align_flute and BoardLayout.has_folds(pc) else PI / 2
+	if _print_settings.mirrored():
+		angle = -angle  # 裏から見た図（鏡像）でも、画面上で同じ向きに回るように
 	var c := LayoutUtil.bounds(pl.xf * pc.local_points()).get_center()
 	var xf := Transform2D(0.0, c) * Transform2D(angle, Vector2.ZERO) * Transform2D(0.0, -c) * pl.xf
 	_commit_placement(pl.piece, pl.sheet, xf, "パーツを回しました")
