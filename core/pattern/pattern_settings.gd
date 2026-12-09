@@ -14,6 +14,14 @@ var joint: int = Joint.GLUE_TAB
 var tab_width_mm: float = 12.0
 ## のりしろ両端の角度（度）。小さいほど先細り
 var tab_angle_deg: float = 45.0
+## 結束バンド用の留め穴（のりしろと相手の面に、重なる位置で 2 つ 1 組）
+var tie_holes: bool = false
+## 穴の直径（mm）。2.5mm 幅の結束バンドなら 3.5mm
+var hole_diameter_mm: float = 3.5
+## 1 組の 2 つの穴の間隔（中心間, mm）
+var hole_pair_gap_mm: float = 8.0
+## 組の間隔の目安（mm）。1 辺に最低 1 組
+var hole_spacing_mm: float = 50.0
 ## のりしろがこの割合未満しか残らない（他の面と重なる）場合は付けない
 var tab_min_keep: float = 0.5
 ## 辺番号の文字の高さ（mm）

@@ -179,3 +179,56 @@ func test_piece_name_stays_horizontal_and_edge_labels_follow_edges() -> void:
 				assert_eq(lb.angle, 0.0, "piece name horizontal")
 			else:
 				assert_true(lb.angle > -PI / 2 - 1e-5 and lb.angle <= PI / 2 + 1e-5, "edge label upright")
+
+
+# ---------------------------------------------------------------- 留め穴
+
+func _tie_settings(t := T) -> PatternSettings:
+	var s := _settings(t, PatternSettings.Joint.GLUE_TAB)
+	s.tie_holes = true
+	return s
+
+
+func test_tie_holes_line_up_across_the_joint() -> void:
+	for rise in [false, true]:
+		var p := _build(_two_squares(rise), _tie_settings(), 80.0)
+		assert_eq(p.pieces.size(), 2)
+		var owner: Pattern.Piece = p.pieces[0] if not p.pieces[0].tabs.is_empty() else p.pieces[1]
+		var other: Pattern.Piece = p.pieces[1] if owner == p.pieces[0] else p.pieces[0]
+		assert_true(p.tie_pairs >= 1, "at least one pair")
+		assert_eq(owner.holes_tie.size(), p.tie_pairs * 2)
+		assert_eq(other.holes_tie.size(), p.tie_pairs * 2)
+		# のりしろ側の穴はのりしろの中
+		for h in owner.holes_tie:
+			assert_true(Geometry2D.is_point_in_polygon(h, owner.tabs[0]), "hole inside tab")
+		# 相手側の穴は、辺からのりしろ幅の半分（90° なので cos φ = 0）
+		var face: PackedVector2Array = other.faces[other.faces.keys()[0]]
+		for h in other.holes_tie:
+			var d := INF
+			for k in face.size():
+				var c := Geometry2D.get_closest_point_to_segment(h, face[k], face[(k + 1) % face.size()])
+				d = minf(d, c.distance_to(h))
+			assert_almost(d, 6.0, 0.01, "rise=%s: hole depth on mating face" % rise)
+		# 辺に沿った位置が両側で一致する（2 穴の間隔が同じ）
+		assert_almost(owner.holes_tie[0].distance_to(owner.holes_tie[1]), 8.0, 1e-4)
+		assert_almost(other.holes_tie[0].distance_to(other.holes_tie[1]), 8.0, 1e-4)
+
+
+func test_tie_holes_on_samples() -> void:
+	for name in ["cube_tri_unwelded.obj", "house.obj", "l_block.obj", "test_model1.obj"]:
+		var s := _settings(3.0, PatternSettings.Joint.GLUE_TAB, 150.0)
+		s.tie_holes = true
+		var p := _sample_pattern(name, s)
+		var total := 0
+		for pc in p.pieces:
+			total += pc.holes_tie.size()
+			# 穴は外周の内側
+			for h in pc.holes_tie:
+				assert_true(Poly2D.point_in_region(h, pc.outlines, pc.holes), "%s: hole inside piece" % name)
+		assert_eq(total, p.tie_pairs * 4, name)
+		assert_true(p.tie_pairs >= p.tab_count, "%s: every tab gets at least one pair (%d pairs, %d tabs)" % [name, p.tie_pairs, p.tab_count])
+
+
+func test_no_tie_holes_by_default() -> void:
+	var p := _sample_pattern("cube_tri_unwelded.obj", _settings(3.0, PatternSettings.Joint.GLUE_TAB, 150.0))
+	assert_eq(p.tie_pairs, 0)

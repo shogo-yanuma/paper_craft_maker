@@ -45,6 +45,8 @@ class Piece:
 	var slits: Array[PackedVector2Array] = []
 	var folds: Array[Fold] = []
 	var tabs: Array[PackedVector2Array] = []
+	## 留め穴の中心（直径は settings.hole_diameter_mm）
+	var holes_tie: PackedVector2Array = PackedVector2Array()
 	var labels: Array[TextLabel] = []
 	## ローカル → シート座標（mm）
 	var transform: Transform2D = Transform2D.IDENTITY
@@ -76,6 +78,7 @@ class Piece:
 			slits[i] = xf * slits[i]
 		for i in tabs.size():
 			tabs[i] = xf * tabs[i]
+		holes_tie = xf * holes_tie
 		for fd in folds:
 			fd.a = xf * fd.a
 			fd.b = xf * fd.b
@@ -86,8 +89,8 @@ class Piece:
 			# パーツ名は常に水平、辺番号は辺に沿って回す
 			lb.angle = 0.0 if lb.is_piece_name or lb.keep_horizontal else Pattern.upright(lb.angle + rot)
 
-	func cut_length() -> float:
-		var total := 0.0
+	func cut_length(hole_diameter := 0.0) -> float:
+		var total := PI * hole_diameter * holes_tie.size()
 		for o in outlines:
 			total += Pattern.perimeter(o)
 		for h in holes:
@@ -111,6 +114,8 @@ var scale: float = 1.0
 var pieces: Array[Piece] = []
 ## 統計・警告
 var dropped_tabs: int = 0
+## 留め穴の組数（1 組 = のりしろ側 2 穴 + 相手側 2 穴）
+var tie_pairs: int = 0
 var tab_count: int = 0
 var edge_label_count: int = 0
 
@@ -126,7 +131,7 @@ func sheet_bounds() -> Rect2:
 func total_cut_length() -> float:
 	var t := 0.0
 	for p in pieces:
-		t += p.cut_length()
+		t += p.cut_length(settings.hole_diameter_mm if settings != null else 0.0)
 	return t
 
 

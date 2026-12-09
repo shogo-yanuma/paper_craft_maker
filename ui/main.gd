@@ -354,6 +354,32 @@ func _build_side_panel() -> Control:
 		_rebuild_pattern()
 	)
 	box.add_child(_row("のりしろの幅", _tab_spin))
+	var tie := CheckBox.new()
+	tie.text = "結束バンド用の留め穴を開ける"
+	tie.tooltip_text = "のりしろと相手の面の重なる位置に、2 つ 1 組の穴を開けます。
+接着剤なしで組めて、分解もできます。"
+	tie.button_pressed = _pattern_settings.tie_holes
+	var hole_spin := _spin(1.0, 10.0, 0.1, _pattern_settings.hole_diameter_mm, " mm")
+	var spacing_spin := _spin(20.0, 200.0, 5.0, _pattern_settings.hole_spacing_mm, " mm")
+	hole_spin.editable = tie.button_pressed
+	spacing_spin.editable = tie.button_pressed
+	tie.toggled.connect(func(on: bool) -> void:
+		_pattern_settings.tie_holes = on
+		hole_spin.editable = on
+		spacing_spin.editable = on
+		_rebuild_pattern()
+	)
+	hole_spin.value_changed.connect(func(v: float) -> void:
+		_pattern_settings.hole_diameter_mm = v
+		_rebuild_pattern()
+	)
+	spacing_spin.value_changed.connect(func(v: float) -> void:
+		_pattern_settings.hole_spacing_mm = v
+		_rebuild_pattern()
+	)
+	box.add_child(tie)
+	box.add_child(_row("穴の直径", hole_spin, "2.5mm 幅の結束バンドなら 3.5mm。目打ちやドリルで開けます。"))
+	box.add_child(_row("留め穴の間隔の目安", spacing_spin, "1 辺にこの間隔で 2 つ 1 組の穴を並べます（最低 1 組）。"))
 	var label_spin := _spin(1.5, 20.0, 0.5, _pattern_settings.label_size_mm, " mm")
 	label_spin.value_changed.connect(func(v: float) -> void:
 		_pattern_settings.label_size_mm = v
@@ -625,6 +651,8 @@ func _rebuild_pattern() -> void:
 	]
 	if _pattern_settings.joint == PatternSettings.Joint.GLUE_TAB:
 		lines.append("のりしろ %d 枚" % _pattern.tab_count)
+		if _pattern_settings.tie_holes:
+			lines.append("留め穴 %d 組（結束バンド %d 本、穴 %d 個）" % [_pattern.tie_pairs, _pattern.tie_pairs, _pattern.tie_pairs * 4])
 		if _pattern.dropped_tabs > 0:
 			lines.append("[color=#ffb347]▲ のりしろを付けられなかった辺: %d（突き合わせで接着）[/color]" % _pattern.dropped_tabs)
 	lines.append("切る長さの合計: %.2f m" % (_pattern.total_cut_length() / 1000.0))

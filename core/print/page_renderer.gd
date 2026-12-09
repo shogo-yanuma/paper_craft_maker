@@ -61,6 +61,12 @@ static func _render_item(layout: PrintLayout, item: PrintLayout.Item, canvas: Pr
 	for sl in pc.slits:
 		_stroke_clipped(canvas, xf * sl, false, BLACK, s.cut_width_mm, PackedFloat32Array(), clip, whole)
 
+	var hr := layout.pattern.settings.hole_diameter_mm * 0.5
+	for h in pc.holes_tie:
+		var c := xf * h
+		if item.clip.has_point(c):
+			_hole(canvas, c, hr, s.cut_width_mm)
+
 	for lb in pc.labels:
 		var pos := xf * lb.pos
 		if not item.clip.has_point(pos):
@@ -71,7 +77,10 @@ static func _render_item(layout: PrintLayout, item: PrintLayout.Item, canvas: Pr
 			angle = Pattern.upright(dir.angle())
 		canvas.text(PrintCanvas.centered_origin(pos, angle, lb.size_mm, lb.text), angle, lb.size_mm, lb.text, LABEL_COLOR)
 		if lb.is_piece_name and pc.has_flute and item.clip.has_point(pos):
-			_flute_arrow(canvas, pos - Vector2(0, lb.size_mm * 1.3), xf.basis_xform(Vector2.from_angle(pc.flute_angle)).normalized(), lb.size_mm)
+			var fdir := xf.basis_xform(Vector2.from_angle(pc.flute_angle)).normalized()
+			var half := clampf(lb.size_mm * 1.2, 6.0, 14.0)
+			# 矢印が縦向きでもパーツ名に重ならないよう、矢印の半分の高さぶん下げる
+			_flute_arrow(canvas, pos - Vector2(0, lb.size_mm * 0.6 + absf(fdir.y) * half + 2.0), fdir, lb.size_mm)
 
 	for m in item.marks:
 		_registration_mark(canvas, m)
@@ -95,6 +104,17 @@ static func _flute_arrow(canvas: PrintCanvas, center: Vector2, dir: Vector2, nam
 	var side := n if n.x >= 0.0 else -n
 	var label_pos := center + side * (PrintCanvas.text_width("FLUTE", 2.0) * 0.5 * absf(side.x) + 2.5)
 	canvas.text(PrintCanvas.centered_origin(label_pos, 0.0, 2.0, "FLUTE"), 0.0, 2.0, "FLUTE", LABEL_COLOR)
+
+
+## 留め穴: 切り取る円 + 目打ち用の中心の十字
+static func _hole(canvas: PrintCanvas, c: Vector2, r: float, width: float) -> void:
+	var circle := PackedVector2Array()
+	for i in 24:
+		circle.append(c + Vector2.from_angle(TAU * i / 24.0) * r)
+	canvas.stroke(circle, true, BLACK, width)
+	var k := r * 0.5
+	canvas.stroke(PackedVector2Array([c - Vector2(k, 0), c + Vector2(k, 0)]), false, BLACK, 0.12)
+	canvas.stroke(PackedVector2Array([c - Vector2(0, k), c + Vector2(0, k)]), false, BLACK, 0.12)
 
 
 static func _registration_mark(canvas: PrintCanvas, p: Vector2) -> void:

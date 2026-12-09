@@ -81,6 +81,11 @@ func _draw() -> void:
 			_draw_closed(_vpoly(xf, h), COLOR_CUT, w)
 		for sl in pc.slits:
 			draw_line(_v(xf * sl[0]), _v(xf * sl[1]), COLOR_CUT, w, true)
+		var hr := _pattern.settings.hole_diameter_mm * 0.5
+		for h in pc.holes_tie:
+			var c := _v(xf * h)
+			draw_circle(c, hr, Color.WHITE)
+			draw_arc(c, hr, 0.0, TAU, 24, COLOR_CUT, w, true)
 
 		if show_labels:
 			for lb in pc.labels:

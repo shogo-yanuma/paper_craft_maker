@@ -54,8 +54,14 @@ static func build(state: UnfoldState, s: PatternSettings) -> Pattern:
 	pat.edge_label_count = edge_number.size()
 
 	# 4〜6. パーツごとに組み立て
+	var joint_tabs := {}  # edge → のりしろの多角形（担当面のパーツ座標）
 	for isl in state.islands:
-		pat.pieces.append(_build_piece(state, isl, s, comp, owner, edge_number, pat))
+		pat.pieces.append(_build_piece(state, isl, s, comp, owner, edge_number, pat, joint_tabs))
+
+	# 留め穴（相手の面が別パーツのこともあるので、全パーツができてから）
+	if s.tie_holes and s.joint == PatternSettings.Joint.GLUE_TAB:
+		for ei in joint_tabs:
+			_add_tie_holes(state, ei, owner[ei], s, raw, comp, joint_tabs[ei], pat)
 
 	# 向きをそろえて並べる
 	var sizes: Array[Vector2] = []
@@ -158,7 +164,7 @@ static func tab_polygon(a: Vector2, b: Vector2, s: PatternSettings) -> PackedVec
 
 
 static func _build_piece(state: UnfoldState, isl: PCIsland, s: PatternSettings, comp: Dictionary,
-		owner: Dictionary, edge_number: Dictionary, pat: Pattern) -> Pattern.Piece:
+		owner: Dictionary, edge_number: Dictionary, pat: Pattern, joint_tabs: Dictionary) -> Pattern.Piece:
 	var mesh := state.mesh
 	var thr := deg_to_rad(s.fold_threshold_deg)
 	var piece := Pattern.Piece.new()
@@ -223,6 +229,7 @@ static func _build_piece(state: UnfoldState, isl: PCIsland, s: PatternSettings, 
 					pat.dropped_tabs += 1
 					continue
 				piece.tabs.append(kept)
+				joint_tabs[ei] = kept
 				pat.tab_count += 1
 				tab_sides[Vector2i(f, i)] = true
 				var fd := Pattern.Fold.new()
@@ -270,7 +277,11 @@ static func _build_piece(state: UnfoldState, isl: PCIsland, s: PatternSettings, 
 			var lb := Pattern.TextLabel.new()
 			lb.text = str(edge_number[ei])
 			lb.size_mm = s.label_size_mm
-			lb.pos = (a + b) * 0.5 - Poly2D.outward_normal(a, b) * (s.label_size_mm * 0.9 + 1.0)
+			var label_depth := s.label_size_mm * 0.9 + 1.0
+			if s.tie_holes and s.joint == PatternSettings.Joint.GLUE_TAB:
+				# 留め穴（辺から のりしろ幅/2 付近）より奥に置く
+				label_depth = s.tab_width_mm * 0.5 + s.hole_diameter_mm * 0.5 + s.label_size_mm * 0.7 + 1.5
+			lb.pos = (a + b) * 0.5 - Poly2D.outward_normal(a, b) * label_depth
 			lb.angle = Pattern.upright((b - a).angle())
 			piece.labels.append(lb)
 
@@ -287,6 +298,81 @@ static func _build_piece(state: UnfoldState, isl: PCIsland, s: PatternSettings, 
 	name_lb.pos = Poly2D.centroid(comp[big])
 	piece.labels.append(name_lb)
 	return piece
+
+
+## 結束バンド用の穴を、のりしろと相手の面の重なる位置に開ける。
+## 断面で考える（辺に垂直な面）: 担当面 A の付け根は辺から A の内側へ sA（= 厚み補正量）の位置。
+## のりしろは φ 折られて相手 B の内面に沿うので、付け根から q の点は B 上で辺から q − sA·cos φ の位置に来る。
+static func _add_tie_holes(state: UnfoldState, ei: int, f: int, s: PatternSettings, raw: Dictionary,
+		comp: Dictionary, tab: PackedVector2Array, pat: Pattern) -> void:
+	var mesh := state.mesh
+	var e := mesh.edges[ei]
+	var g := e.other_face(f)
+	var sa := s.board.cut_offsets(e.dihedral, s.thickness()).x
+	var cos_phi := cos(absf(e.dihedral))
+	var r := s.hole_diameter_mm * 0.5
+
+	# 担当面の辺（補正前）: verts[i] → verts[i+1]
+	var i := mesh.face_edges[f].find(ei)
+	var rf: PackedVector2Array = raw[f]
+	var fa := rf[i]
+	var fb := rf[(i + 1) % rf.size()]
+	var length := fa.distance_to(fb)
+	var u := (fb - fa) / length
+	var n_out := Poly2D.outward_normal(fa, fb)
+	# 相手の面の同じ辺（向きは逆）。担当面の verts[i] は相手の辺の終点側
+	var j := mesh.face_edges[g].find(ei)
+	var rg: PackedVector2Array = raw[g]
+	var ga := rg[j]
+	var gb := rg[(j + 1) % rg.size()]
+	var start_g := gb if mesh.faces[g].verts[(j + 1) % rg.size()] == mesh.faces[f].verts[i] else ga
+	var ug := ((ga if start_g == gb else gb) - start_g) / length
+	var n_in_g := -Poly2D.outward_normal(ga, gb)
+
+	# のりしろの奥行きの中央。三角形のりしろでは実際の高さに合わせる
+	var depth := 0.0
+	for p in tab:
+		depth = maxf(depth, (p - fa).dot(n_out) + sa)
+	var q := depth * 0.5
+	var inset := s.tab_width_mm / tan(deg_to_rad(clampf(s.tab_angle_deg, 10.0, 89.0)))
+	var margin := maxf(inset, r + 2.0) + s.hole_pair_gap_mm * 0.5
+	var usable := length - 2.0 * margin
+	if usable < 0.0:
+		if length < s.hole_pair_gap_mm + 2.0 * (r + 1.0):
+			return
+		usable = 0.0
+		margin = length * 0.5
+	var count := maxi(1, roundi(usable / s.hole_spacing_mm) + 1) if usable > 0.0 else 1
+	var tab_shrunk := Geometry2D.offset_polygon(tab, -(r + 0.5))
+	var other_shrunk := Geometry2D.offset_polygon(comp[g], -(r + 0.5))
+	var owner_piece := pat.pieces[state.face_island[f]]
+	var other_piece := pat.pieces[state.face_island[g]]
+
+	for k in count:
+		var sc := margin + (usable * k / float(count - 1) if count > 1 else usable * 0.5)
+		var pair_a := PackedVector2Array()
+		var pair_b := PackedVector2Array()
+		for dsg in [-0.5, 0.5]:
+			var sp: float = sc + dsg * s.hole_pair_gap_mm
+			pair_a.append(fa + u * sp + n_out * (q - sa))
+			pair_b.append(start_g + ug * sp + n_in_g * (q - sa * cos_phi))
+		if not (_all_inside(pair_a, tab_shrunk) and _all_inside(pair_b, other_shrunk)):
+			continue
+		owner_piece.holes_tie.append_array(pair_a)
+		other_piece.holes_tie.append_array(pair_b)
+		pat.tie_pairs += 1
+
+
+static func _all_inside(pts: PackedVector2Array, polys: Array[PackedVector2Array]) -> bool:
+	for p in pts:
+		var ok := false
+		for poly in polys:
+			if Geometry2D.is_point_in_polygon(p, poly):
+				ok = true
+				break
+		if not ok:
+			return false
+	return true
 
 
 ## 同じ線分（向き問わず）がすでにあるか。両側の面から同じ切り込みが見つかるため。
