@@ -35,6 +35,8 @@ class Piece:
 	var id: int = 0
 	var name: String = ""
 	var island_id: int = 0
+	## 部位（PCMesh.groups のインデックス）
+	var group: int = 0
 	## face_id → 厚み補正後の面の多角形
 	var faces: Dictionary = {}
 	## 切り取り線（外周）。通常 1 つ
@@ -109,6 +111,8 @@ class Piece:
 
 
 var settings: PatternSettings
+## 部位の名前（メッシュの groups の写し）
+var part_names: PackedStringArray = PackedStringArray()
 ## モデル単位 → mm
 var scale: float = 1.0
 var pieces: Array[Piece] = []
@@ -157,6 +161,39 @@ static func upright(angle: float) -> float:
 	elif a <= -PI / 2 + 1e-6:
 		a += PI
 	return a
+
+
+## 部位ごとの集計 [{name, pieces, area_mm2, weight_g}]（部位の順）
+func part_summary() -> Array[Dictionary]:
+	var names := PackedStringArray()
+	if not pieces.is_empty() and settings != null:
+		names = part_names
+	var out: Array[Dictionary] = []
+	for gi in names.size():
+		out.append({"name": names[gi], "pieces": 0, "area_mm2": 0.0, "weight_g": 0.0})
+	for p in pieces:
+		if p.group >= out.size():
+			continue
+		var d: Dictionary = out[p.group]
+		d.pieces += 1
+		d.area_mm2 += p.area()
+		d.weight_g += settings.board.weight_g(p.area())
+	return out
+
+
+func total_weight_g() -> float:
+	return settings.board.weight_g(total_area()) if settings != null else 0.0
+
+
+## 印刷に使える ASCII のパーツ名の接頭辞。日本語などの部位名は P1, P2… にする
+static func part_prefix(group_name: String, group_index: int) -> String:
+	var ok := not group_name.is_empty() and group_name.length() <= 16
+	for ch in group_name:
+		var c := ch.unicode_at(0)
+		if c < 33 or c > 126:
+			ok = false
+			break
+	return group_name if ok else "P%d" % (group_index + 1)
 
 
 ## パーツ名: A, B, …, Z, AA, AB, …

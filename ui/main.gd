@@ -57,6 +57,8 @@ var _size_spin: SpinBox
 var _size_note: Label
 var _tab_spin: SpinBox
 var _pattern_stats: RichTextLabel
+var _parts_box: VBoxContainer
+var _gsm_spin: SpinBox
 var _mesh_stats: RichTextLabel
 
 
@@ -315,6 +317,13 @@ func _build_side_panel() -> Control:
 		_custom_board().k_factor = v
 		_rebuild_pattern()
 	)
+	_gsm_spin = _spin(10.0, 3000.0, 10.0, _pattern_settings.board.grammage_gsm, " g/m²")
+	_gsm_spin.value_changed.connect(func(v: float) -> void:
+		_custom_board().grammage_gsm = v
+		_rebuild_pattern()
+	)
+	box.add_child(_row("坪量（重さ）", _gsm_spin,
+		"1 m² あたりの重さ。重さの見積もりに使います。\nA4 の大きさに切った段ボールを量り、その重さ(g) × 16 が目安です。"))
 	box.add_child(_row("中立面係数 K", _k_spin,
 		"折り代補正の係数。曲げても長さが変わらない層の位置（内側から K×板厚）。\nM4 のテストピースで実測して合わせます。"))
 
@@ -403,6 +412,12 @@ func _build_side_panel() -> Control:
 	box.add_child(_heading("型紙"))
 	_pattern_stats = _rich()
 	box.add_child(_pattern_stats)
+
+	# ---- 部位
+	box.add_child(HSeparator.new())
+	box.add_child(_heading("部位と重さ"))
+	_parts_box = VBoxContainer.new()
+	box.add_child(_parts_box)
 
 	# ---- 印刷
 	box.add_child(HSeparator.new())
@@ -582,9 +597,10 @@ func _swatch(c: Color, text: String) -> String:
 func _on_board_selected(index: int) -> void:
 	if index < _boards.size():
 		var b := _boards[index]
-		_pattern_settings.board = BoardSpec.make(b.name, b.thickness_mm, b.k_factor)
+		_pattern_settings.board = b.duplicate_spec()
 		_thickness_spin.set_value_no_signal(b.thickness_mm)
 		_k_spin.set_value_no_signal(b.k_factor)
+		_gsm_spin.set_value_no_signal(b.grammage_gsm)
 	_rebuild_pattern()
 
 
@@ -593,8 +609,9 @@ func _custom_board() -> BoardSpec:
 	var custom_index := _boards.size()
 	if _board_option.selected != custom_index:
 		_board_option.select(custom_index)
-		var b := _pattern_settings.board
-		_pattern_settings.board = BoardSpec.make("カスタム", b.thickness_mm, b.k_factor)
+		var b := _pattern_settings.board.duplicate_spec()
+		b.name = "カスタム"
+		_pattern_settings.board = b
 	return _pattern_settings.board
 
 
@@ -661,7 +678,40 @@ func _rebuild_pattern() -> void:
 		lines.append("[color=#ffb347]▲ 展開できなかった面: %d[/color]" % _unfold.skipped_faces.size())
 	lines.append("[color=#999999]型紙の生成 %d ms[/color]" % ms)
 	_pattern_stats.text = "\n".join(lines)
+	_update_parts()
 	_rebuild_print_layout()
+
+
+## 部位ごとの枚数・重さと、印刷に含めるかのチェック
+func _update_parts() -> void:
+	for c in _parts_box.get_children():
+		c.queue_free()
+	var summary := _pattern.part_summary()
+	for gi in summary.size():
+		var d: Dictionary = summary[gi]
+		var row := HBoxContainer.new()
+		var check := CheckBox.new()
+		check.button_pressed = not _print_settings.excluded_groups.has(gi)
+		check.tooltip_text = "印刷・書き出しに含める"
+		check.toggled.connect(func(on: bool) -> void:
+			if on:
+				_print_settings.excluded_groups.erase(gi)
+			else:
+				_print_settings.excluded_groups[gi] = true
+			_rebuild_print_layout()
+		)
+		row.add_child(check)
+		var name_label := Label.new()
+		name_label.text = d.name
+		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_label.clip_text = true
+		row.add_child(name_label)
+		var info := Label.new()
+		info.text = "%d 枚  %.0f g" % [d.pieces, d.weight_g]
+		info.add_theme_color_override("font_color", Color(0.8, 0.8, 0.8))
+		row.add_child(info)
+		_parts_box.add_child(row)
+	_parts_box.add_child(_note("合計 %.0f g（段ボールのみ。接着剤・結束バンド・サーボは含みません）" % _pattern.total_weight_g()))
 
 
 func _rebuild_print_layout() -> void:

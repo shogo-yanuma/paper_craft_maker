@@ -12,6 +12,8 @@ var normal: Vector3 = Vector3.ZERO
 var area: float = 0.0
 ## 元ファイルでの面インデックス（統合された場合は複数）
 var source_faces: PackedInt32Array = PackedInt32Array()
+## 所属する部位（PCMesh.groups のインデックス）。OBJ のオブジェクト / グループ
+var group: int = 0
 
 
 func vertex_count() -> int:

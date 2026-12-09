@@ -17,6 +17,7 @@ static func build(state: UnfoldState, s: PatternSettings) -> Pattern:
 	var mesh := state.mesh
 	var pat := Pattern.new()
 	pat.settings = s
+	pat.part_names = mesh.groups.duplicate()
 	pat.scale = s.scale_for(mesh)
 	var t := s.thickness()
 
@@ -55,8 +56,20 @@ static func build(state: UnfoldState, s: PatternSettings) -> Pattern:
 
 	# 4〜6. パーツごとに組み立て
 	var joint_tabs := {}  # edge → のりしろの多角形（担当面のパーツ座標）
+	var per_group := {}   # 部位 → その部位で何枚目か
+	var multi := mesh.groups.size() > 1
 	for isl in state.islands:
-		pat.pieces.append(_build_piece(state, isl, s, comp, owner, edge_number, pat, joint_tabs))
+		var piece := _build_piece(state, isl, s, comp, owner, edge_number, pat, joint_tabs)
+		var g := mesh.faces[isl.face_ids[0]].group
+		piece.group = g
+		if multi:
+			var n: int = per_group.get(g, 0)
+			per_group[g] = n + 1
+			piece.name = "%s-%s" % [Pattern.part_prefix(mesh.groups[g], g), Pattern.piece_name(n)]
+			for lb in piece.labels:
+				if lb.is_piece_name:
+					lb.text = piece.name
+		pat.pieces.append(piece)
 
 	# 留め穴（相手の面が別パーツのこともあるので、全パーツができてから）
 	if s.tie_holes and s.joint == PatternSettings.Joint.GLUE_TAB:

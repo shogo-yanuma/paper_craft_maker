@@ -11,6 +11,8 @@ var thickness_mm: float = 1.5
 ## 中立面係数 K（0〜0.5）。曲げたとき長さが変わらない層の位置（内側から K×t）。
 ## 段ボールは内側が潰れるので 0.3〜0.45 程度。テストピースで校正する（M4）。
 var k_factor: float = 0.4
+## 坪量（1 m² あたりの重さ, g）。重さの見積もりに使う。実物を量って校正できる
+var grammage_gsm: float = 450.0
 
 ## 小さな曲げ角では突き合わせより両側の均等補正の方が自然
 const SYMMETRIC_BELOW := deg_to_rad(45.0)
@@ -18,21 +20,32 @@ const SYMMETRIC_BELOW := deg_to_rad(45.0)
 const MIN_SIN := 0.5
 
 
-static func make(n: String, t: float, k := 0.4) -> BoardSpec:
+static func make(n: String, t: float, k := 0.4, gsm := 450.0) -> BoardSpec:
 	var b := BoardSpec.new()
 	b.name = n
 	b.thickness_mm = t
 	b.k_factor = k
+	b.grammage_gsm = gsm
 	return b
+
+
+func duplicate_spec() -> BoardSpec:
+	return make(name, thickness_mm, k_factor, grammage_gsm)
+
+
+## 面積（mm²）→ 重さ（g）
+func weight_g(area_mm2: float) -> float:
+	return area_mm2 * 1e-6 * grammage_gsm
 
 
 static func presets() -> Array[BoardSpec]:
 	return [
-		make("Eフルート（1.5mm）", 1.5),
-		make("Bフルート（3mm）", 3.0),
-		make("Aフルート（5mm）", 5.0),
-		make("厚紙（0.5mm）", 0.5),
-		make("紙（厚み無視）", 0.0),
+		# 坪量は一般的な目安。実物を量って入力するのが確実
+		make("Eフルート（1.5mm）", 1.5, 0.4, 450.0),
+		make("Bフルート（3mm）", 3.0, 0.4, 600.0),
+		make("Aフルート（5mm）", 5.0, 0.4, 700.0),
+		make("厚紙（0.5mm）", 0.5, 0.4, 350.0),
+		make("紙（厚み無視）", 0.0, 0.4, 80.0),
 	]
 
 

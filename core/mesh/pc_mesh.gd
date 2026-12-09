@@ -13,6 +13,8 @@ var edges: Array[PCEdge] = []
 var face_edges: Array[PackedInt32Array] = []
 ## 処理過程のメモ（統合数など）。UI 表示用。
 var notes: Dictionary = {}
+## 部位の名前（OBJ の o / g）。PCFace.group がインデックス
+var groups: PackedStringArray = PackedStringArray(["Part"])
 
 var _edge_lookup: Dictionary = {}
 
@@ -22,11 +24,12 @@ func add_vertex(p: Vector3) -> int:
 	return vertices.size() - 1
 
 
-func add_face(verts: PackedInt32Array, uvs := PackedVector2Array(), source := PackedInt32Array()) -> int:
+func add_face(verts: PackedInt32Array, uvs := PackedVector2Array(), source := PackedInt32Array(), group := 0) -> int:
 	var f := PCFace.new()
 	f.verts = verts
 	f.uvs = uvs
 	f.source_faces = source
+	f.group = group
 	faces.append(f)
 	return faces.size() - 1
 

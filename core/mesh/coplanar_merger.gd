@@ -10,6 +10,7 @@ static func merge(src: PCMesh, max_angle_deg: float) -> PCMesh:
 	var dst := PCMesh.new()
 	dst.vertices = src.vertices.duplicate()
 	dst.notes = src.notes.duplicate()
+	dst.groups = src.groups.duplicate()
 
 	var visited := PackedByteArray()
 	visited.resize(src.faces.size())
@@ -37,6 +38,8 @@ static func merge(src: PCMesh, max_angle_deg: float) -> PCMesh:
 					if other < 0 or visited[other]:
 						continue
 					var on := src.faces[other].normal
+					if src.faces[other].group != src.faces[seed].group:
+						continue
 					if on == Vector3.ZERO or on.angle_to(seed_n) > thr:
 						continue
 					visited[other] = 1
@@ -60,7 +63,7 @@ static func merge(src: PCMesh, max_angle_deg: float) -> PCMesh:
 
 static func _copy_face(src: PCMesh, dst: PCMesh, fi: int) -> void:
 	var f := src.faces[fi]
-	dst.add_face(f.verts.duplicate(), f.uvs.duplicate(), f.source_faces.duplicate())
+	dst.add_face(f.verts.duplicate(), f.uvs.duplicate(), f.source_faces.duplicate(), f.group)
 
 
 ## グループの外周を 1 本のループとして取り出して面を追加する。穴や分岐があれば false。
@@ -117,5 +120,5 @@ static func _emit_merged(src: PCMesh, dst: PCMesh, group: PackedInt32Array) -> b
 	if has_uv:
 		for v in loop:
 			uvs.append(uv_at[v])
-	dst.add_face(loop, uvs, sources)
+	dst.add_face(loop, uvs, sources, src.faces[group[0]].group)
 	return true

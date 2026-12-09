@@ -68,6 +68,8 @@ static func build(pat: Pattern, s: PrintSettings, page_title := "") -> PrintLayo
 	var small: Array[Dictionary] = []
 	var large: Array[Dictionary] = []
 	for pc in pat.pieces:
+		if s.excluded_groups.has(pc.group):
+			continue
 		var size := pc.local_bounds().size
 		if size.x <= c.size.x and size.y <= c.size.y:
 			small.append({"piece": pc, "rotate": false, "size": size})
@@ -233,6 +235,8 @@ static func build_single_sheet(pat: Pattern, s: PrintSettings, page_title := "")
 	if lay.mirrored:
 		to_page = Transform2D(0.0, Vector2(page.size_mm.x, 0.0)) * mirror_transform() * to_page
 	for pc in pat.pieces:
+		if s.excluded_groups.has(pc.group):
+			continue
 		var item := Item.new()
 		item.piece = pc
 		item.xf = to_page * pc.transform

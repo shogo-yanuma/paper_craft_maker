@@ -93,3 +93,40 @@ func test_merge_disabled() -> void:
 	var m := MeshPipeline.process(load_sample("cube_tri_unwelded.obj"), s)
 	assert_eq(m.faces.size(), 12)
 	assert_eq(m.get_stats().flat_edges, 6)
+
+
+func test_parts_from_objects() -> void:
+	var raw := load_sample("robot_boxes.obj")
+	assert_eq(raw.groups, PackedStringArray(["Body", "Head", "ArmL", "ArmR", "LegL", "LegR"]))
+	var m := MeshPipeline.process(raw)
+	assert_eq(m.groups.size(), 6)
+	assert_eq(m.faces.size(), 36)
+	assert_true(m.is_closed_manifold(), "each box closed")
+	var counts := {}
+	for f in m.faces:
+		counts[f.group] = counts.get(f.group, 0) + 1
+	for g in 6:
+		assert_eq(counts[g], 6, "6 faces per part")
+
+
+func test_o_preferred_over_g() -> void:
+	var text := "o Arm\nv 0 0 0\nv 1 0 0\nv 0 1 0\ng mat1\nf 1 2 3\no Leg\ng mat1\nv 0 0 1\nf 1 2 4\n"
+	var m := ObjImporter.parse(text)
+	assert_eq(m.groups, PackedStringArray(["Arm", "Leg"]))
+	var g_only := ObjImporter.parse("g A\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\ng B\nf 1 3 2\n")
+	assert_eq(g_only.groups, PackedStringArray(["A", "B"]))
+
+
+func test_no_welding_across_parts() -> void:
+	# 面で接する 2 つの立方体。別部位なら頂点は共有されない（16 頂点・閉じた 2 つの箱）
+	var text := ""
+	for k in 2:
+		text += "o C%d\n" % k
+		for v in [[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]]:
+			text += "v %d %d %d\n" % [v[0] + k, v[1], v[2]]
+		var b := k * 8
+		for q in [[1,4,3,2],[5,6,7,8],[1,2,6,5],[2,3,7,6],[3,4,8,7],[4,1,5,8]]:
+			text += "f %d %d %d %d\n" % [q[0] + b, q[1] + b, q[2] + b, q[3] + b]
+	var m := MeshPipeline.process(ObjImporter.parse(text))
+	assert_eq(m.vertices.size(), 16)
+	assert_true(m.is_closed_manifold())

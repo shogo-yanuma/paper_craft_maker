@@ -6,19 +6,23 @@ extends RefCounted
 ## tolerance 以内の頂点を 1 つにまとめた新しいメッシュを返す（トポロジーは未構築）。
 static func weld(src: PCMesh, tolerance: float) -> PCMesh:
 	var dst := PCMesh.new()
+	dst.groups = src.groups.duplicate()
 	var cell := maxf(tolerance, 1e-12)
 	var grid := {}
-	var remap := PackedInt32Array()
-	remap.resize(src.vertices.size())
+	# 部位をまたいでは統合しない（腕と胴が接していても別のパーツにするため）
+	var remap := {}  # Vector2i(元の頂点, 部位) → 新しい頂点
 
-	for i in src.vertices.size():
-		var p := src.vertices[i]
-		var c := Vector3i(floori(p.x / cell), floori(p.y / cell), floori(p.z / cell))
+	var weld_vertex := func(v: int, g: int) -> int:
+		var key := Vector2i(v, g)
+		if remap.has(key):
+			return remap[key]
+		var p := src.vertices[v]
+		var c := Vector4i(floori(p.x / cell), floori(p.y / cell), floori(p.z / cell), g)
 		var found := -1
 		for dx in range(-1, 2):
 			for dy in range(-1, 2):
 				for dz in range(-1, 2):
-					var bucket: PackedInt32Array = grid.get(c + Vector3i(dx, dy, dz), PackedInt32Array())
+					var bucket: PackedInt32Array = grid.get(c + Vector4i(dx, dy, dz, 0), PackedInt32Array())
 					for j in bucket:
 						if dst.vertices[j].distance_to(p) <= tolerance:
 							found = j
@@ -34,7 +38,8 @@ static func weld(src: PCMesh, tolerance: float) -> PCMesh:
 			var list: PackedInt32Array = grid.get(c, PackedInt32Array())
 			list.append(found)
 			grid[c] = list
-		remap[i] = found
+		remap[key] = found
+		return found
 
 	var seen := {}
 	var removed_degenerate := 0
@@ -47,7 +52,7 @@ static func weld(src: PCMesh, tolerance: float) -> PCMesh:
 		var verts := PackedInt32Array()
 		var uvs := PackedVector2Array()
 		for i in f.verts.size():
-			var v := remap[f.verts[i]]
+			var v: int = weld_vertex.call(f.verts[i], f.group)
 			if not verts.is_empty() and verts[verts.size() - 1] == v:
 				continue
 			verts.append(v)
@@ -69,17 +74,17 @@ static func weld(src: PCMesh, tolerance: float) -> PCMesh:
 			continue
 		var sorted := verts.duplicate()
 		sorted.sort()
-		var key := str(sorted)
+		var key := str(sorted) + "/" + str(f.group)
 		if seen.has(key):
 			removed_duplicate += 1
 			continue
 		seen[key] = true
 		var source := f.source_faces if not f.source_faces.is_empty() else PackedInt32Array([fi])
-		dst.add_face(verts, uvs, source)
+		dst.add_face(verts, uvs, source, f.group)
 
 	dst.notes = src.notes.duplicate()
 	dst.notes["weld_tolerance"] = tolerance
-	dst.notes["welded_vertices"] = src.vertices.size() - dst.vertices.size()
+	dst.notes["welded_vertices"] = maxi(0, src.vertices.size() - dst.vertices.size())
 	dst.notes["removed_degenerate_faces"] = removed_degenerate
 	dst.notes["removed_duplicate_faces"] = removed_duplicate
 	return dst

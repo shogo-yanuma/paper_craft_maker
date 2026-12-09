@@ -30,6 +30,8 @@ var fold_width_mm: float = 0.25
 ## ページ上部の見出し、下部の目盛り・凡例の帯
 var header_mm: float = 8.0
 var footer_mm: float = 16.0
+## 印刷しない部位（部位インデックス → true）
+var excluded_groups: Dictionary = {}
 
 
 func page_size() -> Vector2:

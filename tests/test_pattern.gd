@@ -232,3 +232,29 @@ func test_tie_holes_on_samples() -> void:
 func test_no_tie_holes_by_default() -> void:
 	var p := _sample_pattern("cube_tri_unwelded.obj", _settings(3.0, PatternSettings.Joint.GLUE_TAB, 150.0))
 	assert_eq(p.tie_pairs, 0)
+
+
+func test_parts_naming_and_weight() -> void:
+	var s := _settings(3.0, PatternSettings.Joint.GLUE_TAB, 140.0)
+	s.board.grammage_gsm = 600.0
+	var p := _sample_pattern("robot_boxes.obj", s)
+	assert_eq(p.pieces.size(), 6, "one piece per box")
+	var names := {}
+	for pc in p.pieces:
+		names[pc.name] = true
+		assert_true(pc.name.begins_with(p.part_names[pc.group] + "-"), pc.name)
+	assert_true(names.has("Body-A") and names.has("LegR-A"), str(names.keys()))
+	var summary := p.part_summary()
+	assert_eq(summary.size(), 6)
+	var total := 0.0
+	for d in summary:
+		assert_eq(d.pieces, 1)
+		total += d.weight_g
+	assert_almost(total, p.total_weight_g(), 1e-6)
+	assert_almost(p.total_weight_g(), p.total_area() * 1e-6 * 600.0, 1e-6)
+
+
+func test_part_prefix_ascii() -> void:
+	assert_eq(Pattern.part_prefix("ArmL", 2), "ArmL")
+	assert_eq(Pattern.part_prefix("円柱", 0), "P1")
+	assert_eq(Pattern.part_prefix("has space", 4), "P5")
