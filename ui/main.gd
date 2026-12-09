@@ -2,7 +2,8 @@ extends Control
 ## メイン画面。OBJ 読み込み → 前処理 → 自動展開 → 型紙生成 → 3D / 2D 表示 → 印刷（PDF / SVG）。
 ##
 ## コマンドライン（開発用、`--` の後ろに指定）:
-##   --open=<path>        起動時にモデルを開く
+##   --open=<path>        起動時にモデル（.obj）かプロジェクト（.pcm）を開く
+##   --save-project=<path> 読み込んだ後にプロジェクトとして保存して終了（動作確認用）
 ##   --screenshot=<path>  数フレーム後に画面を PNG 保存して終了
 ##   --zoom-piece         （スクリーンショット用）2D ビューを最初のパーツに寄せる
 ##   --board=<n>          段ボールの種類（プリセットの番号）
@@ -24,6 +25,8 @@ const MENU_RELOAD := 1
 const MENU_EXPORT_PDF := 2
 const MENU_EXPORT_SVG := 3
 const MENU_EXPORT_TEST := 4
+const MENU_SAVE := 5
+const MENU_SAVE_AS := 6
 const MENU_QUIT := 99
 
 var _mesh_settings := MeshPipeline.Settings.new()
@@ -38,6 +41,11 @@ var _unfold: UnfoldState
 var _pattern: Pattern
 var _print_layout: PrintLayout
 var _current_path := ""
+## 保存先のプロジェクトファイル（未保存なら空）
+var _project_path := ""
+var _dirty := false
+var _side_panel: Control
+var _body: HBoxContainer
 
 var _mesh_view: MeshView
 var _camera: OrbitCamera
@@ -75,7 +83,7 @@ func _ready() -> void:
 	_build_ui()
 	get_window().files_dropped.connect(_on_files_dropped)
 
-	var open_path: String = SAMPLES[0][1]
+	var open_file: String = SAMPLES[0][1]
 	var screenshot := ""
 	var zoom_piece := false
 	var export_pdf := ""
@@ -86,7 +94,7 @@ func _ready() -> void:
 	var preview := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--open="):
-			open_path = arg.trim_prefix("--open=")
+			open_file = arg.trim_prefix("--open=")
 		elif arg.begins_with("--screenshot="):
 			screenshot = arg.trim_prefix("--screenshot=")
 		elif arg == "--zoom-piece":
@@ -107,11 +115,18 @@ func _ready() -> void:
 			var bi := clampi(arg.trim_prefix("--board=").to_int(), 0, _boards.size() - 1)
 			_board_option.select(bi)
 			_on_board_selected(bi)
-	await load_model(open_path)
+	await open_path(open_file)
 	if size_override > 0.0:
 		_size_spin.value = size_override
 		await get_tree().process_frame
 		_fit_2d()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--save-project="):
+			if select_edge >= 0:
+				_handle_pick(select_edge, -1, toggle)
+			save_project(arg.trim_prefix("--save-project="))
+			get_tree().quit()
+			return
 	if not export_pdf.is_empty():
 		_save_kind = MENU_EXPORT_PDF
 		_on_save_path(export_pdf)
@@ -143,16 +158,17 @@ func _build_ui() -> void:
 	add_child(root)
 	root.add_child(_build_menu())
 
-	var body := HBoxContainer.new()
-	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 0)
-	root.add_child(body)
+	_body = HBoxContainer.new()
+	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_body.add_theme_constant_override("separation", 0)
+	root.add_child(_body)
 	var split := HSplitContainer.new()
 	split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.add_child(split)
+	_body.add_child(split)
 	split.add_child(_build_3d_view())
 	split.add_child(_build_2d_view())
-	body.add_child(_build_side_panel())
+	_side_panel = _build_side_panel()
+	_body.add_child(_side_panel)
 
 	var status_bar := PanelContainer.new()
 	_status = Label.new()
@@ -164,8 +180,8 @@ func _build_ui() -> void:
 	_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
 	_file_dialog.use_native_dialog = true
-	_file_dialog.filters = PackedStringArray(["*.obj ; Wavefront OBJ"])
-	_file_dialog.file_selected.connect(load_model)
+	_file_dialog.filters = PackedStringArray(["*.obj, *.pcm ; OBJ / プロジェクト", "*.obj ; Wavefront OBJ", "*.pcm ; プロジェクト"])
+	_file_dialog.file_selected.connect(open_path)
 	add_child(_file_dialog)
 
 	_save_dialog = FileDialog.new()
@@ -181,8 +197,10 @@ func _build_menu() -> MenuBar:
 	var file_menu := PopupMenu.new()
 	file_menu.name = "ファイル"
 	bar.add_child(file_menu)
-	file_menu.add_item("OBJ を開く...", MENU_OPEN, KEY_MASK_CMD_OR_CTRL | KEY_O)
-	file_menu.add_item("再読み込み", MENU_RELOAD, KEY_F5)
+	file_menu.add_item("開く（OBJ / プロジェクト）...", MENU_OPEN, KEY_MASK_CMD_OR_CTRL | KEY_O)
+	file_menu.add_item("プロジェクトを保存", MENU_SAVE, KEY_MASK_CMD_OR_CTRL | KEY_S)
+	file_menu.add_item("名前を付けて保存...", MENU_SAVE_AS, KEY_MASK_CMD_OR_CTRL | KEY_MASK_SHIFT | KEY_S)
+	file_menu.add_item("OBJ を再読み込み", MENU_RELOAD, KEY_F5)
 	var sample_menu := PopupMenu.new()
 	for i in SAMPLES.size():
 		sample_menu.add_item(SAMPLES[i][0], i)
@@ -384,6 +402,13 @@ func _build_side_panel() -> Control:
 	for b in _boards:
 		_board_option.add_item(b.name)
 	_board_option.add_item("カスタム")
+	_board_option.select(_boards.size())
+	for i in _boards.size():
+		var b := _boards[i]
+		var cur := _pattern_settings.board
+		if b.name == cur.name and is_equal_approx(b.thickness_mm, cur.thickness_mm) \
+				and is_equal_approx(b.k_factor, cur.k_factor) and is_equal_approx(b.grammage_gsm, cur.grammage_gsm):
+			_board_option.select(i)
 	_board_option.item_selected.connect(_on_board_selected)
 	box.add_child(_row("段ボールの種類", _board_option))
 
@@ -433,6 +458,7 @@ func _build_side_panel() -> Control:
 	var joint := OptionButton.new()
 	joint.add_item("のりしろ（タブ）", PatternSettings.Joint.GLUE_TAB)
 	joint.add_item("突き合わせ（ホットボンド）", PatternSettings.Joint.BUTT)
+	joint.select(joint.get_item_index(_pattern_settings.joint))
 	joint.item_selected.connect(func(i: int) -> void:
 		_pattern_settings.joint = joint.get_item_id(i)
 		_tab_spin.editable = _pattern_settings.joint == PatternSettings.Joint.GLUE_TAB
@@ -440,6 +466,7 @@ func _build_side_panel() -> Control:
 	)
 	box.add_child(_row("接合方法", joint))
 	_tab_spin = _spin(3.0, 50.0, 1.0, _pattern_settings.tab_width_mm, " mm")
+	_tab_spin.editable = _pattern_settings.joint == PatternSettings.Joint.GLUE_TAB
 	_tab_spin.value_changed.connect(func(v: float) -> void:
 		_pattern_settings.tab_width_mm = v
 		_rebuild_pattern()
@@ -507,6 +534,8 @@ func _build_side_panel() -> Control:
 	var paper := OptionButton.new()
 	for k in PrintSettings.PAPERS:
 		paper.add_item(k)
+		if k == _print_settings.paper_name:
+			paper.select(paper.item_count - 1)
 	paper.item_selected.connect(func(i: int) -> void:
 		_print_settings.paper_name = paper.get_item_text(i)
 		_rebuild_print_layout()
@@ -514,6 +543,7 @@ func _build_side_panel() -> Control:
 	var orient := OptionButton.new()
 	orient.add_item("縦")
 	orient.add_item("横")
+	orient.select(1 if _print_settings.landscape else 0)
 	orient.item_selected.connect(func(i: int) -> void:
 		_print_settings.landscape = i == 1
 		_rebuild_print_layout()
@@ -524,6 +554,7 @@ func _build_side_panel() -> Control:
 	var side := OptionButton.new()
 	side.add_item("裏（内側）に貼る・鏡像", PrintSettings.Side.BACK)
 	side.add_item("表（外側）に貼る", PrintSettings.Side.FRONT)
+	side.select(side.get_item_index(_print_settings.side))
 	side.item_selected.connect(func(i: int) -> void:
 		_print_settings.side = side.get_item_id(i)
 		_rebuild_print_layout()
@@ -699,6 +730,72 @@ func _custom_board() -> BoardSpec:
 
 # ================================================================ 処理
 
+## 拡張子で OBJ かプロジェクトかを判断して開く
+func open_path(path: String) -> void:
+	if path.get_extension().to_lower() == ProjectIO.EXTENSION:
+		await load_project(path)
+	else:
+		await load_model(path)
+
+
+func load_project(path: String) -> void:
+	var p := ProjectIO.load_file(path)
+	if p == null:
+		_set_status("プロジェクトを開けません: " + ProjectIO.last_error, true)
+		return
+	_mesh_settings = p.mesh_settings
+	_unfold_settings = p.unfold_settings
+	_pattern_settings = p.pattern_settings
+	_print_settings = p.print_settings
+	_raw = p.raw
+	_current_path = p.source_name
+	_project_path = path
+	# 設定欄を作り直して、読み込んだ値を表示する
+	var old := _side_panel
+	_side_panel = _build_side_panel()
+	_body.add_child(_side_panel)
+	old.queue_free()
+	var saved_overrides := p.pattern_settings.owner_override.duplicate()
+	_reprocess()  # 前処理と自動展開（履歴・指定はここで消える）
+	if p.edge_cut.size() == _mesh.edges.size() and p.edge_count == _mesh.edges.size():
+		_pattern_settings.owner_override = saved_overrides
+		_set_unfold(Unfolder.build_from_cuts(_mesh, p.edge_cut, _unfold_settings))
+		_set_status("プロジェクトを開きました: " + path)
+	else:
+		_set_status("プロジェクトを開きました（モデルの辺の数が保存時と違うため、展開は自動でやり直しました）: " + path, true)
+	_camera.fit(_mesh.get_aabb())
+	_set_dirty(false)
+	await get_tree().process_frame
+	_fit_2d()
+
+
+func save_project(path: String) -> void:
+	if path.get_extension().to_lower() != ProjectIO.EXTENSION:
+		path += "." + ProjectIO.EXTENSION
+	var p := ProjectIO.Project.new()
+	p.raw = _raw
+	p.source_name = _current_path.get_file()
+	p.mesh_settings = _mesh_settings
+	p.unfold_settings = _unfold_settings
+	p.pattern_settings = _pattern_settings
+	p.print_settings = _print_settings
+	p.edge_cut = _unfold.edge_cut
+	p.edge_count = _mesh.edges.size()
+	var err := ProjectIO.save_file(path, p)
+	if err != OK:
+		_set_status("保存に失敗しました（%s）: %s" % [error_string(err), path], true)
+		return
+	_project_path = path
+	_set_dirty(false)
+	_set_status("保存しました: " + path)
+
+
+func _set_dirty(on: bool) -> void:
+	_dirty = on
+	var name := _project_path.get_file() if not _project_path.is_empty() else (_current_path.get_file() + "（未保存）")
+	get_window().title = "%s%s - Cardboard Craft Maker" % ["* " if on else "", name]
+
+
 func load_model(path: String) -> void:
 	var raw := ObjImporter.load_file(path)
 	if raw == null:
@@ -711,6 +808,8 @@ func load_model(path: String) -> void:
 	_reprocess()
 	_camera.fit(_mesh.get_aabb())
 	_set_status("読み込みました: " + path)
+	_project_path = ""
+	_set_dirty(false)
 	await get_tree().process_frame  # 2D ビューの大きさが決まってからフィット
 	_fit_2d()
 
@@ -747,6 +846,7 @@ func _rebuild_pattern() -> void:
 		return
 	var t0 := Time.get_ticks_msec()
 	_pattern = PatternBuilder.build(_unfold, _pattern_settings)
+	_set_dirty(true)
 	var ms := Time.get_ticks_msec() - t0
 	_pattern_view.set_pattern(_pattern)
 	_pattern_view.set_zoom(_camera_2d.zoom.x)
@@ -1016,6 +1116,20 @@ func _on_file_menu(id: int) -> void:
 		MENU_RELOAD:
 			if not _current_path.is_empty():
 				load_model(_current_path)
+		MENU_SAVE:
+			if _pattern == null:
+				return
+			if _project_path.is_empty():
+				_on_file_menu(MENU_SAVE_AS)
+			else:
+				save_project(_project_path)
+		MENU_SAVE_AS:
+			if _pattern == null:
+				return
+			_save_kind = MENU_SAVE_AS
+			_save_dialog.filters = PackedStringArray(["*.pcm ; プロジェクト"])
+			_save_dialog.current_file = (_project_path.get_file() if not _project_path.is_empty() else _current_path.get_file().get_basename() + ".pcm")
+			_save_dialog.popup_centered_ratio(0.6)
 		MENU_EXPORT_PDF, MENU_EXPORT_SVG, MENU_EXPORT_TEST:
 			if _pattern == null:
 				return
@@ -1038,6 +1152,9 @@ func _on_file_menu(id: int) -> void:
 
 func _on_save_path(path: String) -> void:
 	var err := OK
+	if _save_kind == MENU_SAVE_AS:
+		save_project(path)
+		return
 	match _save_kind:
 		MENU_EXPORT_PDF, MENU_EXPORT_TEST:
 			if path.get_extension().to_lower() != "pdf":
@@ -1062,10 +1179,11 @@ func _on_save_path(path: String) -> void:
 
 func _on_files_dropped(files: PackedStringArray) -> void:
 	for f in files:
-		if f.get_extension().to_lower() == "obj":
-			load_model(f)
+		var ext := f.get_extension().to_lower()
+		if ext == "obj" or ext == ProjectIO.EXTENSION:
+			open_path(f)
 			return
-	_set_status("OBJ ファイルをドロップしてください", true)
+	_set_status("OBJ かプロジェクト（.pcm）をドロップしてください", true)
 
 
 func _take_screenshot_and_quit(path: String) -> void:
