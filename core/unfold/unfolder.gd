@@ -53,14 +53,121 @@ static func unfold(mesh: PCMesh, settings: Settings = null) -> UnfoldState:
 		if state.face_island[seed] >= 0:
 			continue
 		if mesh.faces[seed].normal == Vector3.ZERO:
-			state.skipped_faces.append(seed)
 			continue
 		_grow_island(state, seed, costs, work_scale)
 
+	# どこで切るかだけを結果とし、配置は build_from_cuts で作り直す（編集時と同じ結果にするため）
+	return build_from_cuts(mesh, state.edge_cut, settings)
+
+
+## 「どの辺を切るか」から展開結果を作る。折る辺でつながった面の集まりがパーツになる。
+## 折る辺が輪を作っていたら、輪を閉じる辺は切る。パーツ内の重なりは調べない（island_overlaps で確認）。
+static func build_from_cuts(mesh: PCMesh, edge_cut: PackedByteArray, settings: Settings = null) -> UnfoldState:
+	if settings == null:
+		settings = Settings.new()
+	var state := UnfoldState.new()
+	state.mesh = mesh
+	var nf := mesh.faces.size()
+	state.edge_cut = edge_cut.duplicate()
+	state.face_island.resize(nf)
+	state.face_island.fill(-1)
+	state.face_parent_edge.resize(nf)
+	state.face_parent_edge.fill(-1)
+	# 折れない辺（境界・非多様体・向き不揃い・展開できない面）は必ず切る
+	for ei in mesh.edges.size():
+		var e := mesh.edges[ei]
+		if not e.is_manifold() or not e.consistent \
+				or mesh.faces[e.faces[0]].normal == Vector3.ZERO or mesh.faces[e.faces[1]].normal == Vector3.ZERO:
+			state.edge_cut[ei] = 1
+
+	# 折る辺でつながった成分を、小さい面番号から順に見つける（パーツの順番を安定させる）
+	var comp := PackedInt32Array()
+	comp.resize(nf)
+	comp.fill(-1)
+	var components: Array[PackedInt32Array] = []
+	for f0 in nf:
+		if comp[f0] >= 0:
+			continue
+		if mesh.faces[f0].normal == Vector3.ZERO:
+			state.skipped_faces.append(f0)
+			continue
+		var members := PackedInt32Array([f0])
+		comp[f0] = components.size()
+		var head := 0
+		while head < members.size():
+			var f := members[head]
+			head += 1
+			for ei in mesh.face_edges[f]:
+				if state.edge_cut[ei]:
+					continue
+				var o := mesh.edges[ei].other_face(f)
+				if o >= 0 and comp[o] < 0:
+					comp[o] = components.size()
+					members.append(o)
+		components.append(members)
+	# 部位 → 最小の面番号 の順
+	var order := range(components.size())
+	order.sort_custom(func(a: int, b: int) -> bool:
+		var ga := mesh.faces[components[a][0]].group
+		var gb := mesh.faces[components[b][0]].group
+		return ga < gb if ga != gb else components[a][0] < components[b][0])
+
+	for ci in order:
+		var members: PackedInt32Array = components[ci]
+		var isl := PCIsland.new()
+		isl.id = state.islands.size()
+		state.islands.append(isl)
+		# 根: 最大の面
+		var root := members[0]
+		for f in members:
+			if mesh.faces[f].area > mesh.faces[root].area + 1e-9:
+				root = f
+		isl.face_ids.append(root)
+		isl.face_2d[root] = local_coords(mesh, root)
+		state.face_island[root] = isl.id
+		var queue := PackedInt32Array([root])
+		var head := 0
+		while head < queue.size():
+			var f := queue[head]
+			head += 1
+			for ei in mesh.face_edges[f]:
+				if state.edge_cut[ei]:
+					continue
+				var o := mesh.edges[ei].other_face(f)
+				if o < 0:
+					continue
+				if state.face_island[o] >= 0:
+					if state.face_parent_edge[f] != ei:
+						state.edge_cut[ei] = 1  # 輪を閉じる辺
+					continue
+				isl.face_ids.append(o)
+				isl.face_2d[o] = place_child(mesh, o, ei, f, isl.face_2d[f])
+				state.face_island[o] = isl.id
+				state.face_parent_edge[o] = ei
+				queue.append(o)
+
+	var diag := maxf(mesh.get_aabb().size.length(), 1e-9)
 	for isl in state.islands:
 		_orient_island(isl)
 	_shelf_layout(state, diag * settings.spacing_ratio)
 	return state
+
+
+## パーツ内で面が重なっているか
+static func island_overlaps(state: UnfoldState, isl: PCIsland) -> bool:
+	var diag := maxf(state.mesh.get_aabb().size.length(), 1e-9)
+	var work := Transform2D().scaled(Vector2.ONE * WORK_SIZE / diag)
+	var polys: Array[PackedVector2Array] = []
+	var boxes: Array[Rect2] = []
+	for f in isl.face_ids:
+		var p := work * isl.local_polygon(f)
+		polys.append(p)
+		boxes.append(LayoutUtil.bounds(p))
+	for a in polys.size():
+		for b in range(a + 1, polys.size()):
+			if boxes[a].intersects(boxes[b]) and OverlapChecker.overlaps(polys[a], polys[b], WORK_EPS):
+				return true
+	return false
 
 
 ## 折れない辺は INF。

@@ -118,6 +118,8 @@ var scale: float = 1.0
 var pieces: Array[Piece] = []
 ## 統計・警告
 var dropped_tabs: int = 0
+## 切る辺 → のりしろを付けた面（担当面）
+var joint_owner: Dictionary = {}
 ## 留め穴の組数（1 組 = のりしろ側 2 穴 + 相手側 2 穴）
 var tie_pairs: int = 0
 var tab_count: int = 0

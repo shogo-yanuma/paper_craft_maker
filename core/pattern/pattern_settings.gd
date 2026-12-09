@@ -28,6 +28,8 @@ var tab_min_keep: float = 0.5
 var label_size_mm: float = 4.0
 ## パーツ同士の間隔（mm）
 var spacing_mm: float = 8.0
+## のりしろを付ける面の手動指定（辺 → 面）
+var owner_override: Dictionary = {}
 ## これより小さい曲げ角は折り線を描かない（度）
 var fold_threshold_deg: float = 0.5
 

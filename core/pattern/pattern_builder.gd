@@ -30,7 +30,9 @@ static func build(state: UnfoldState, s: PatternSettings) -> Pattern:
 	var owner := {}  # edge → face
 	for ei in mesh.edges.size():
 		if _is_joint(state, ei, raw):
-			owner[ei] = _choose_owner(state, ei, raw, s)
+			var forced: int = s.owner_override.get(ei, -1)
+			owner[ei] = forced if mesh.edges[ei].faces.has(forced) else _choose_owner(state, ei, raw, s)
+	pat.joint_owner = owner
 
 	# 3. 厚み補正
 	var comp := {}  # face → 補正後の多角形
