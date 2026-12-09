@@ -12,10 +12,11 @@ const MESH_PROPS := ["weld_tolerance_ratio", "merge_coplanar", "coplanar_angle_d
 const UNFOLD_PROPS := ["max_fold_angle_deg", "angle_weight", "length_weight", "spacing_ratio"]
 const PATTERN_PROPS := ["target_size_mm", "compensate_thickness", "joint", "tab_width_mm", "tab_angle_deg",
 	"tab_min_keep", "tie_holes", "hole_diameter_mm", "hole_pair_gap_mm", "hole_spacing_mm",
-	"label_size_mm", "spacing_mm", "fold_threshold_deg"]
+	"label_size_mm", "spacing_mm", "fold_threshold_deg", "max_piece_w_mm", "max_piece_h_mm"]
 const BOARD_PROPS := ["name", "thickness_mm", "k_factor", "grammage_gsm"]
 const PRINT_PROPS := ["paper_name", "landscape", "margin_mm", "overlap_mm", "gap_mm", "side", "color",
-	"cut_width_mm", "fold_width_mm"]
+	"cut_width_mm", "fold_width_mm", "assembly_page", "board_overview"]
+const BOARD_LAYOUT_PROPS := ["sheet_w_mm", "sheet_h_mm", "flute_vertical", "align_flute", "margin_mm", "gap_mm"]
 
 
 ## 読み込んだ内容。load_file の戻り値
@@ -27,6 +28,7 @@ class Project:
 	var unfold_settings := Unfolder.Settings.new()
 	var pattern_settings := PatternSettings.new()
 	var print_settings := PrintSettings.new()
+	var board_settings := BoardSettings.new()
 	## 切る辺（空なら自動展開）
 	var edge_cut := PackedByteArray()
 	## 保存時の辺の数（前処理の再現の確認用）
@@ -51,6 +53,8 @@ static func to_dict(p: Project) -> Dictionary:
 		"board": _props(p.pattern_settings.board, BOARD_PROPS),
 		"print_settings": _props(p.print_settings, PRINT_PROPS),
 		"excluded_groups": p.print_settings.excluded_groups.keys(),
+		"board_layout": _props(p.board_settings, BOARD_LAYOUT_PROPS),
+		"placements": p.board_settings.placements,
 		"edit": {
 			"edge_count": p.edge_count,
 			"edge_cut": cut_str,
@@ -75,6 +79,12 @@ static func from_dict(d: Dictionary) -> Project:
 	_apply(p.print_settings, d.get("print_settings", {}), PRINT_PROPS)
 	for g in d.get("excluded_groups", []):
 		p.print_settings.excluded_groups[int(g)] = true
+	_apply(p.board_settings, d.get("board_layout", {}), BOARD_LAYOUT_PROPS)
+	var pls: Dictionary = d.get("placements", {})
+	for k in pls:
+		var v: Array = pls[k]
+		if v.size() >= 4:
+			p.board_settings.placements[str(k)] = [int(v[0]), float(v[1]), float(v[2]), float(v[3])]
 	var edit: Dictionary = d.get("edit", {})
 	p.edge_count = int(edit.get("edge_count", -1))
 	var cut_str: String = edit.get("edge_cut", "")

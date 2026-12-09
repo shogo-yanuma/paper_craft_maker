@@ -16,6 +16,13 @@ func test_roundtrip_keeps_model_settings_and_edits() -> void:
 	p.print_settings.landscape = true
 	p.print_settings.side = PrintSettings.Side.FRONT
 	p.print_settings.excluded_groups = {2: true, 4: true}
+	p.print_settings.assembly_page = false
+	p.pattern_settings.max_piece_w_mm = 420.0
+	p.pattern_settings.max_piece_h_mm = 297.0
+	p.board_settings.sheet_w_mm = 800.0
+	p.board_settings.flute_vertical = false
+	p.board_settings.align_flute = false
+	p.board_settings.placements = {"1:5": [1, 120.5, 80.25, 0.5]}
 
 	var mesh := MeshPipeline.process(raw, p.mesh_settings)
 	var state := Unfolder.unfold(mesh, p.unfold_settings)
@@ -52,6 +59,13 @@ func test_roundtrip_keeps_model_settings_and_edits() -> void:
 	assert_eq(q.print_settings.side, PrintSettings.Side.FRONT)
 	assert_true(q.print_settings.excluded_groups.has(2) and q.print_settings.excluded_groups.has(4))
 	assert_eq(q.pattern_settings.owner_override.get(7, -1), mesh.edges[7].faces[0])
+	assert_false(q.print_settings.assembly_page)
+	assert_almost(q.pattern_settings.max_piece_w_mm, 420.0)
+	assert_almost(q.pattern_settings.max_piece_h_mm, 297.0)
+	assert_almost(q.board_settings.sheet_w_mm, 800.0)
+	assert_false(q.board_settings.flute_vertical)
+	assert_false(q.board_settings.align_flute)
+	assert_eq(q.board_settings.placements.get("1:5", []), [1, 120.5, 80.25, 0.5])
 
 	# 同じ前処理で辺の番号が再現され、編集状態が戻る
 	var mesh2 := MeshPipeline.process(q.raw, q.mesh_settings)

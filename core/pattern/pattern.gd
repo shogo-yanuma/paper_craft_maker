@@ -39,6 +39,8 @@ class Piece:
 	var group: int = 0
 	## 部位の中で何枚目か（0 始まり）
 	var index_in_group: int = 0
+	## パーツの根の面（最大の面）。板への配置を保存するときの目印
+	var root_face: int = -1
 	## face_id → 厚み補正後の面の多角形
 	var faces: Dictionary = {}
 	## 切り取り線（外周）。通常 1 つ
@@ -105,6 +107,14 @@ class Piece:
 			total += s[0].distance_to(s[1])
 		return total
 
+	## 板への配置の目印: 根の面の重心と、その最初の辺の向き（ローカル座標）。
+	## 板厚などを変えてパーツの向きそろえが変わっても、手で置いた位置・向きを再現するのに使う
+	func anchor() -> Transform2D:
+		var poly: PackedVector2Array = faces.get(root_face, PackedVector2Array())
+		if poly.size() < 2:
+			return Transform2D(0.0, local_bounds().get_center())
+		return Transform2D((poly[1] - poly[0]).angle(), Poly2D.centroid(poly))
+
 	func area() -> float:
 		var a := 0.0
 		for o in outlines:
@@ -130,6 +140,8 @@ var joint_owner: Dictionary = {}
 var tie_pairs: int = 0
 var tab_count: int = 0
 var edge_label_count: int = 0
+## 切る辺（接合部）→ 型紙に書いた辺番号
+var edge_numbers: Dictionary = {}
 
 
 func sheet_bounds() -> Rect2:

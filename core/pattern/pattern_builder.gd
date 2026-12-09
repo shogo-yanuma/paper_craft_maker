@@ -56,6 +56,7 @@ static func build(state: UnfoldState, s: PatternSettings) -> Pattern:
 				if owner.has(ei) and not edge_number.has(ei):
 					edge_number[ei] = edge_number.size() + 1
 	pat.edge_label_count = edge_number.size()
+	pat.edge_numbers = edge_number
 
 	# 4〜6. パーツごとに組み立て
 	var joint_tabs := {}  # edge → のりしろの多角形（担当面のパーツ座標）
@@ -188,6 +189,7 @@ static func _build_piece(state: UnfoldState, isl: PCIsland, s: PatternSettings, 
 	piece.id = isl.id
 	piece.island_id = isl.id
 	piece.name = Pattern.piece_name(isl.id)
+	piece.root_face = isl.face_ids[0]
 
 	var face_polys: Array[PackedVector2Array] = []
 	for f in isl.face_ids:

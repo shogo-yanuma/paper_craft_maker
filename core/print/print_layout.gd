@@ -31,6 +31,11 @@ class Page:
 	var tiled: bool = false
 	## 見出し・目盛り・凡例を描くか（SVG の 1 枚出力では描かない）
 	var decorations: bool = true
+	## 文字だけのページ（組み立て順など）の本文
+	var text_lines: PackedStringArray = PackedStringArray()
+	## 板の配置図のページ: 描く板の番号（空なら配置図ではない）
+	var overview_sheets: PackedInt32Array = PackedInt32Array()
+	var overview_scale: float = 1.0
 
 
 var settings: PrintSettings
@@ -40,6 +45,8 @@ var mirrored: bool = false
 var title: String = ""
 ## 1 ページ目の見出しの下に書く説明（テストピースの手順など）。settings.header_mm を広げておくこと
 var notes: PackedStringArray = PackedStringArray()
+## 板の配置図のページで使う配置
+var board: BoardLayout
 
 
 static func mirror_transform() -> Transform2D:
@@ -204,6 +211,54 @@ static func _near_outline(p: Vector2, outlines: Array[PackedVector2Array]) -> bo
 			if q.distance_to(p) < MARK_REACH:
 				return true
 	return false
+
+
+## 組み立て順のページを足す
+func add_assembly_pages(pat: Pattern, steps: Array) -> void:
+	if steps.is_empty():
+		return
+	var lines := PackedStringArray()
+	var group := -1
+	for i in steps.size():
+		var st: AssemblyPlanner.Step = steps[i]
+		if st.group != group:
+			group = st.group
+			if not lines.is_empty():
+				lines.append("")
+			lines.append("[%s]" % Pattern.part_prefix(pat.part_names[group], group))
+		lines.append("  " + AssemblyPlanner.step_text_ascii(pat, i, st))
+	var per_page := maxi(1, int((settings.content_rect().size.y - 12.0) / TEXT_LINE_MM))
+	var head := ["ASSEMBLY ORDER", "Glue each piece to the pieces already built. Numbers are the matching edge numbers.", ""]
+	var i := 0
+	while i < lines.size():
+		var page := _new_page(false)
+		page.text_lines = PackedStringArray(head)
+		var n := mini(per_page - head.size(), lines.size() - i)
+		page.text_lines.append_array(lines.slice(i, i + n))
+		i += n
+
+
+const TEXT_LINE_MM := 4.6
+const OVERVIEW_TITLE_MM := 9.0
+
+
+## 板の配置図のページを足す（縮小図。どの板にどのパーツを置くか、段目の向き）
+func add_board_pages(b: BoardLayout) -> void:
+	if b == null or b.sheet_count == 0:
+		return
+	board = b
+	var c := settings.content_rect()
+	var size := b.settings.sheet_size()
+	var k := minf(1.0, c.size.x / size.x)
+	k = minf(k, (c.size.y - OVERVIEW_TITLE_MM) / size.y)
+	var per_page := maxi(1, int(c.size.y / (size.y * k + OVERVIEW_TITLE_MM + 4.0)))
+	var sh := 0
+	while sh < b.sheet_count:
+		var page := _new_page(false)
+		page.overview_scale = k
+		for j in mini(per_page, b.sheet_count - sh):
+			page.overview_sheets.append(sh + j)
+		sh += per_page
 
 
 ## 分割が必要なパーツを 1 ページに収めるための縮小率（1 以上なら分割不要）

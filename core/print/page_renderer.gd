@@ -27,6 +27,10 @@ static func render_page(layout: PrintLayout, index: int, canvas: PrintCanvas) ->
 		canvas.stroke(_rect_poly(c), true, GUIDE_COLOR, 0.15, PackedFloat32Array([1.0, 1.0]))
 	for item in page.items:
 		_render_item(layout, item, canvas)
+	if not page.text_lines.is_empty():
+		_render_text_page(layout, page, canvas)
+	if not page.overview_sheets.is_empty():
+		_render_overview(layout, page, canvas)
 	if page.decorations:
 		_render_decorations(layout, index, canvas)
 	canvas.end_page()
@@ -87,6 +91,56 @@ static func _render_item(layout: PrintLayout, item: PrintLayout.Item, canvas: Pr
 	if not item.tile_label.is_empty():
 		var c := item.clip
 		canvas.text(c.position + Vector2(2, 2), 0.0, 3.0, item.tile_label, GUIDE_COLOR)
+
+
+static func _render_text_page(layout: PrintLayout, page: PrintLayout.Page, canvas: PrintCanvas) -> void:
+	var c := layout.settings.content_rect()
+	for i in page.text_lines.size():
+		var size := 4.2 if i == 0 else 3.2
+		canvas.text(Vector2(c.position.x, c.end.y - 5.0 - i * PrintLayout.TEXT_LINE_MM), 0.0, size, page.text_lines[i], BLACK)
+
+
+## 板の配置図: 板の枠、段目の向き、パーツの外形と名前
+static func _render_overview(layout: PrintLayout, page: PrintLayout.Page, canvas: PrintCanvas) -> void:
+	var b := layout.board
+	var c := layout.settings.content_rect()
+	var k := page.overview_scale
+	var size := b.settings.sheet_size() * k
+	var top := c.end.y
+	var to_page := b.sheet_to_page(layout.mirrored)
+	for sh in page.overview_sheets:
+		var origin := Vector2(c.position.x, top - PrintLayout.OVERVIEW_TITLE_MM - size.y)
+		var title := "BOARD %d / %d   %.0f x %.0f mm   flute: %s%s" % [sh + 1, b.sheet_count,
+			b.settings.sheet_w_mm, b.settings.sheet_h_mm, "vertical" if b.settings.flute_vertical else "horizontal",
+			"   (seen from the back)" if layout.mirrored else ""]
+		canvas.text(Vector2(origin.x, top - 5.0), 0.0, 3.4, title, BLACK)
+		var place := Transform2D(0.0, origin) * Transform2D().scaled(Vector2(k, k))
+		canvas.stroke(_rect_poly(Rect2(origin, size)), true, BLACK, 0.3)
+		# 段目の向き（薄い線）
+		var step := 25.0
+		if b.settings.flute_vertical:
+			var x := step
+			while x < b.settings.sheet_w_mm:
+				canvas.stroke(PackedVector2Array([place * Vector2(x, 0), place * Vector2(x, b.settings.sheet_h_mm)]), false, Color(0.85, 0.85, 0.85), 0.1)
+				x += step
+		else:
+			var y := step
+			while y < b.settings.sheet_h_mm:
+				canvas.stroke(PackedVector2Array([place * Vector2(0, y), place * Vector2(b.settings.sheet_w_mm, y)]), false, Color(0.85, 0.85, 0.85), 0.1)
+				y += step
+		for pl in b.placements:
+			if pl.sheet != sh:
+				continue
+			var pc := b.pattern.pieces[pl.piece]
+			var xf := place * to_page * pl.xf
+			for tab in pc.tabs:
+				canvas.fill(xf * tab, TAB_FILL)
+			for o in pc.outlines:
+				canvas.stroke(xf * o, true, BLACK, 0.2)
+			var center := LayoutUtil.bounds(xf * pc.local_points()).get_center()
+			var ts := clampf(minf(LayoutUtil.bounds(xf * pc.local_points()).size.x, LayoutUtil.bounds(xf * pc.local_points()).size.y) * 0.3, 1.8, 4.0)
+			canvas.text(PrintCanvas.centered_origin(center, 0.0, ts, pc.name), 0.0, ts, pc.name, BLACK)
+		top = origin.y - 4.0
 
 
 ## 段目（フルート）の向き: 折り線と平行にすると筋がきれいに入る

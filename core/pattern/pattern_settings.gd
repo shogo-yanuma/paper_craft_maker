@@ -32,6 +32,9 @@ var spacing_mm: float = 8.0
 var owner_override: Dictionary = {}
 ## これより小さい曲げ角は折り線を描かない（度）
 var fold_threshold_deg: float = 0.5
+## パーツの最大サイズ（mm、向きは問わない）。0 なら分割しない。自動展開のときに、これを超えるパーツを分割する
+var max_piece_w_mm: float = 0.0
+var max_piece_h_mm: float = 0.0
 
 
 ## モデル単位 → mm の倍率
@@ -46,6 +49,24 @@ static func guess_target_size(mesh: PCMesh) -> float:
 	var size := mesh.get_aabb().size
 	var m := maxf(size.x, maxf(size.y, size.z))
 	return m if m >= 30.0 and m <= 1000.0 else 150.0
+
+
+## 自動分割に使う大きさ（モデル単位）。のりしろ・厚み補正のはみ出し分を引いておく。分割しないなら ZERO
+func split_limit(mesh: PCMesh) -> Vector2:
+	if max_piece_w_mm <= 0.0 or max_piece_h_mm <= 0.0:
+		return Vector2.ZERO
+	var margin := 2.0 * (tab_width_mm if joint == Joint.GLUE_TAB else 0.0) + 4.0 * thickness() + 2.0
+	var sc := scale_for(mesh)
+	return Vector2(maxf(max_piece_w_mm - margin, 1.0), maxf(max_piece_h_mm - margin, 1.0)) / sc
+
+
+## パーツが最大サイズに収まるか（mm の外形で判定）
+func piece_fits(piece_size: Vector2) -> bool:
+	if max_piece_w_mm <= 0.0 or max_piece_h_mm <= 0.0:
+		return true
+	var lim := Vector2(maxf(max_piece_w_mm, max_piece_h_mm), minf(max_piece_w_mm, max_piece_h_mm))
+	var sz := Vector2(maxf(piece_size.x, piece_size.y), minf(piece_size.x, piece_size.y))
+	return sz.x <= lim.x + 0.01 and sz.y <= lim.y + 0.01
 
 
 func thickness() -> float:
