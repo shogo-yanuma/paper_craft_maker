@@ -175,6 +175,14 @@ func _ready() -> void:
 			_on_board_pressed(world)
 			_on_board_dragged(world + Vector2(v[1].to_float(), v[2].to_float()))
 			_on_board_released(world + Vector2(v[1].to_float(), v[2].to_float()), true)
+		elif arg.begins_with("--dblclick-piece="):
+			# 動作確認用: 板の配置でパーツ n をダブルクリック
+			var pi := arg.trim_prefix("--dblclick-piece=").to_int()
+			_view_tabs.current_tab = TAB_BOARD
+			var pl := _board_layout.placement_of(pi)
+			var c := LayoutUtil.bounds(pl.xf * _pattern.pieces[pi].faces[_pattern.pieces[pi].root_face]).get_center()
+			await get_tree().process_frame
+			_on_2d_clicked(_board_view.sheet_to_world(pl.sheet, c), true)
 		elif arg == "--rotate":
 			_rotate_selected_piece()
 	for arg in OS.get_cmdline_user_args():
@@ -1428,10 +1436,29 @@ func _on_3d_clicked(pos: Vector2, double: bool) -> void:
 
 
 func _on_2d_clicked(world: Vector2, double: bool) -> void:
-	if _pattern == null or _view_tabs.current_tab != 0:
+	if _pattern == null:
+		return
+	if _view_tabs.current_tab == TAB_BOARD:
+		if double:
+			_open_piece_in_pattern(_board_view.pick_piece(world))
+		return
+	if _view_tabs.current_tab != TAB_PATTERN:
 		return
 	var hit := _pattern_view.pick(world)
 	_handle_pick(hit.edge, hit.face, double)
+
+
+## 板の配置でダブルクリックしたパーツを、選んだまま型紙タブで大きく表示する
+func _open_piece_in_pattern(piece: int) -> void:
+	if piece < 0 or piece >= _pattern.pieces.size():
+		return
+	_drag_piece = -1
+	_board_view.clear_drag()
+	_select(-1, _pattern.pieces[piece].island_id)
+	_view_tabs.current_tab = TAB_PATTERN  # → 全体表示になるので、その後でパーツに寄せる
+	var b := _pattern.pieces[piece].sheet_bounds()
+	var r := Rect2(Vector2(b.position.x, -b.end.y), b.size)
+	_camera_2d.fit(r.grow(maxf(10.0, r.size.length() * 0.1)), false)
 
 
 func _handle_pick(edge: int, face: int, double: bool) -> void:

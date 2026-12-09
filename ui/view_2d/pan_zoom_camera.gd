@@ -20,8 +20,10 @@ var _press_pos := Vector2.INF
 var _fit_rect := Rect2(-500, -500, 1000, 1000)
 
 
-func fit(rect: Rect2) -> void:
-	_fit_rect = rect
+## remember = false なら一時的に寄せるだけ（F の全体表示の範囲は変えない）
+func fit(rect: Rect2, remember := true) -> void:
+	if remember:
+		_fit_rect = rect
 	var vp := get_viewport_rect().size
 	if rect.size.x <= 0.0 or rect.size.y <= 0.0 or vp.x <= 0.0:
 		return
