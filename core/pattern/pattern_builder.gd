@@ -88,6 +88,7 @@ static func build(state: UnfoldState, s: PatternSettings) -> Pattern:
 		for fd in p.folds:
 			has_folds = has_folds or not fd.is_tab
 		p.bake(LayoutUtil.normalize_transform(p.local_points()))
+		_fit_name_label(p)
 		if not has_folds:
 			p.flute_angle = 0.0  # 折り線がなければ長辺方向
 		sizes.append(p.local_bounds().size)
@@ -95,6 +96,19 @@ static func build(state: UnfoldState, s: PatternSettings) -> Pattern:
 	for i in pat.pieces.size():
 		pat.pieces[i].transform = Transform2D(0.0, pos[i])
 	return pat
+
+
+## パーツ名が根の面（最大の面）の幅に収まるよう、文字を小さくする（名前は水平に書く）
+static func _fit_name_label(p: Pattern.Piece) -> void:
+	var poly: PackedVector2Array = p.faces.get(p.root_face, PackedVector2Array())
+	if poly.is_empty():
+		return
+	var w := LayoutUtil.bounds(poly).size.x
+	for lb in p.labels:
+		if lb.is_piece_name:
+			var per_mm := PrintCanvas.text_width(lb.text, 1.0)
+			if per_mm > 0.0:
+				lb.size_mm = maxf(3.0, minf(lb.size_mm, w * 0.6 / per_mm))
 
 
 ## 2 面の間で、両側とも展開済みの切る辺（= 接合部）か

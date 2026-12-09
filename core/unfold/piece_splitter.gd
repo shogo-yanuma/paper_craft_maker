@@ -7,7 +7,8 @@ extends RefCounted
 ##   1. 両側とも収まる切り方があれば、その中で大きさの釣り合いが取れていて、曲げ角が大きい（角の）辺
 ##   2. なければ、収まる側ができるだけ大きくなる辺（大きな塊から順に切り出す）
 ##   3. それもなければ、大きい側ができるだけ小さくなる辺
-## 収まるまで繰り返す。1 枚の面が大きすぎる場合は分割できないので、そのまま残す。
+## 収まるまで繰り返す。1 枚の面が大きすぎる場合は分割できないので、その面だけを切り離して残す
+## （面 1 枚のパーツは「これ以上分けられない」ので収まったものとして扱う）。
 
 
 ## max_size: 収めたい大きさ（モデル単位、向きは問わない）。結果の UnfoldState を返す。
@@ -21,7 +22,7 @@ static func split(state: UnfoldState, max_size: Vector2, settings: Unfolder.Sett
 	for _iter in state.mesh.faces.size():
 		var changed := false
 		for isl in current.islands:
-			if fits(isl.local_points(), limit):
+			if isl.face_ids.size() < 2 or fits(isl.local_points(), limit):
 				continue
 			var ei := _best_cut(current, isl, limit)
 			if ei < 0:
@@ -99,8 +100,9 @@ static func _best_cut(state: UnfoldState, isl: PCIsland, limit: Vector2) -> int:
 				pb.append_array(isl.face_2d[g])
 		var sa := oriented_size(pa)
 		var sb := oriented_size(pb)
-		var fa := sa.x <= limit.x and sa.y <= limit.y
-		var fb := sb.x <= limit.x and sb.y <= limit.y
+		# 面 1 枚になる側は、大きくてもこれ以上分けられないので「収まる」とみなす
+		var fa := (sa.x <= limit.x and sa.y <= limit.y) or sub.size() == 1
+		var fb := (sb.x <= limit.x and sb.y <= limit.y) or sub.size() == isl.face_ids.size() - 1
 		var area_a := sub_area / total_area
 		var area_b := 1.0 - area_a
 		var angle := absf(mesh.edges[pe].dihedral) / PI

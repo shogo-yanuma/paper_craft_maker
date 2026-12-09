@@ -4,6 +4,10 @@ extends Control
 ## コマンドライン（開発用、`--` の後ろに指定）:
 ##   --open=<path>        起動時にモデル（.obj）かプロジェクト（.pcm）を開く
 ##   --save-project=<path> 読み込んだ後にプロジェクトとして保存して終了（動作確認用）
+##   --tab=pattern|board|print  表示するタブ
+##   --max-piece=WxH / --sheet=WxH / --split  パーツの最大サイズ・板の大きさ・分割の実行
+##   --step=<n>           組み立て手順 n（0 始まり）を 3D に表示
+##   --panel-scroll=<px>  右の設定欄をスクロール
 ##   --screenshot=<path>  数フレーム後に画面を PNG 保存して終了
 ##   --zoom-piece         （スクリーンショット用）2D ビューを最初のパーツに寄せる
 ##   --board=<n>          段ボールの種類（プリセットの番号）
@@ -27,12 +31,17 @@ const MENU_EXPORT_SVG := 3
 const MENU_EXPORT_TEST := 4
 const MENU_SAVE := 5
 const MENU_SAVE_AS := 6
+const MENU_EXPORT_BOARD_SVG := 7
+const TAB_PATTERN := 0
+const TAB_BOARD := 1
+const TAB_PRINT := 2
 const MENU_QUIT := 99
 
 var _mesh_settings := MeshPipeline.Settings.new()
 var _unfold_settings := Unfolder.Settings.new()
 var _pattern_settings := PatternSettings.new()
 var _print_settings := PrintSettings.new()
+var _board_settings := BoardSettings.new()
 var _boards := BoardSpec.presets()
 
 var _raw: PCMesh
@@ -40,6 +49,10 @@ var _mesh: PCMesh
 var _unfold: UnfoldState
 var _pattern: Pattern
 var _print_layout: PrintLayout
+var _board_layout: BoardLayout
+## 組み立て順（AssemblyPlanner.Step）と、3D で表示中の手順（-1 = 表示しない）
+var _steps: Array = []
+var _step_index := -1
 var _current_path := ""
 ## 保存先のプロジェクトファイル（未保存なら空）
 var _project_path := ""
@@ -52,6 +65,17 @@ var _camera: OrbitCamera
 var _pattern_view: PatternView
 var _camera_2d: PanZoomCamera
 var _preview_view: PrintPreviewView
+var _board_view: BoardView
+var _checks_label: RichTextLabel
+var _assembly_label: RichTextLabel
+var _step_label: Label
+var _board_stats: RichTextLabel
+var _max_w_spin: SpinBox
+var _max_h_spin: SpinBox
+# 板の配置のドラッグ
+var _drag_piece := -1
+var _drag_start: Array = []
+var _drag_from_xf := Transform2D.IDENTITY
 var _view_tabs: TabBar
 var _save_dialog: FileDialog
 var _save_kind := MENU_EXPORT_PDF
@@ -91,7 +115,8 @@ func _ready() -> void:
 	var select_edge := -1
 	var select_face := -1
 	var toggle := false
-	var preview := false
+	var tab := -1
+	var step := -1
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--open="):
 			open_file = arg.trim_prefix("--open=")
@@ -108,7 +133,21 @@ func _ready() -> void:
 		elif arg == "--toggle":
 			toggle = true
 		elif arg == "--preview":
-			preview = true
+			tab = TAB_PRINT
+		elif arg.begins_with("--tab="):
+			tab = {"pattern": TAB_PATTERN, "board": TAB_BOARD, "print": TAB_PRINT}.get(arg.trim_prefix("--tab="), TAB_PATTERN)
+		elif arg.begins_with("--max-piece="):
+			var wh := arg.trim_prefix("--max-piece=").split("x")
+			_pattern_settings.max_piece_w_mm = wh[0].to_float()
+			_pattern_settings.max_piece_h_mm = wh[1].to_float()
+			_max_w_spin.set_value_no_signal(_pattern_settings.max_piece_w_mm)
+			_max_h_spin.set_value_no_signal(_pattern_settings.max_piece_h_mm)
+		elif arg.begins_with("--sheet="):
+			var wh := arg.trim_prefix("--sheet=").split("x")
+			_board_settings.sheet_w_mm = wh[0].to_float()
+			_board_settings.sheet_h_mm = wh[1].to_float()
+		elif arg.begins_with("--step="):
+			step = arg.trim_prefix("--step=").to_int()
 		elif arg.begins_with("--export-pdf="):
 			export_pdf = arg.trim_prefix("--export-pdf=")
 		elif arg.begins_with("--board="):
@@ -120,6 +159,22 @@ func _ready() -> void:
 		_size_spin.value = size_override
 		await get_tree().process_frame
 		_fit_2d()
+	if "--split" in OS.get_cmdline_user_args():
+		_split_action()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--drag-piece="):
+			# 動作確認用: パーツ n の中心を押して (dx, dy) mm ドラッグし、R で回す
+			var v := arg.trim_prefix("--drag-piece=").split(",")
+			_view_tabs.current_tab = TAB_BOARD
+			var pi := v[0].to_int()
+			var pl := _board_layout.placement_of(pi)
+			var c := LayoutUtil.bounds(pl.xf * _pattern.pieces[pi].faces[_pattern.pieces[pi].root_face]).get_center()
+			var world := _board_view.sheet_to_world(pl.sheet, c)
+			_on_board_pressed(world)
+			_on_board_dragged(world + Vector2(v[1].to_float(), v[2].to_float()))
+			_on_board_released(world + Vector2(v[1].to_float(), v[2].to_float()), true)
+		elif arg == "--rotate":
+			_rotate_selected_piece()
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--save-project="):
 			if select_edge >= 0:
@@ -132,8 +187,14 @@ func _ready() -> void:
 		_on_save_path(export_pdf)
 		get_tree().quit()
 		return
-	if preview:
-		_view_tabs.current_tab = 1
+	if tab >= 0:
+		_view_tabs.current_tab = tab
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--panel-scroll="):
+			await get_tree().process_frame
+			(_side_panel.get_child(0) as ScrollContainer).scroll_vertical = arg.trim_prefix("--panel-scroll=").to_int()
+	if step >= 0:
+		_show_step(step)
 	if select_edge >= 0:
 		_handle_pick(select_edge, -1, toggle)
 	elif select_face >= 0:
@@ -209,6 +270,7 @@ func _build_menu() -> MenuBar:
 	file_menu.add_separator()
 	file_menu.add_item("型紙を PDF で書き出す...", MENU_EXPORT_PDF, KEY_MASK_CMD_OR_CTRL | KEY_P)
 	file_menu.add_item("型紙を SVG で書き出す（1 枚）...", MENU_EXPORT_SVG)
+	file_menu.add_item("板ごとに SVG で書き出す...", MENU_EXPORT_BOARD_SVG)
 	file_menu.add_item("テストピースを PDF で書き出す...", MENU_EXPORT_TEST)
 	file_menu.add_separator()
 	file_menu.add_item("終了", MENU_QUIT, KEY_MASK_CMD_OR_CTRL | KEY_Q)
@@ -224,6 +286,10 @@ func _build_menu() -> MenuBar:
 	edit_menu.add_item("のりしろを反対側へ", 3, KEY_T)
 	edit_menu.add_item("自動展開をやり直す", 4)
 	edit_menu.add_item("選択を解除", 5, KEY_ESCAPE)
+	edit_menu.add_separator()
+	edit_menu.add_item("大きいパーツを分割する", 7)
+	edit_menu.add_item("選んだパーツを回す（板の配置）", 6, KEY_R)
+	edit_menu.add_item("板の配置を自動で並べ直す", 8)
 	edit_menu.id_pressed.connect(func(id: int) -> void:
 		match id:
 			0: _do_undo()
@@ -232,6 +298,9 @@ func _build_menu() -> MenuBar:
 			3: _flip_selected_tab()
 			4: _auto_unfold_action()
 			5: _select(-1, -1)
+			6: _rotate_selected_piece()
+			7: _split_action()
+			8: _reset_placements()
 	)
 
 	var view_menu := PopupMenu.new()
@@ -301,10 +370,12 @@ func _build_2d_view() -> Control:
 	wrap.add_theme_constant_override("separation", 0)
 	_view_tabs = TabBar.new()
 	_view_tabs.add_tab("型紙")
+	_view_tabs.add_tab("板の配置")
 	_view_tabs.add_tab("印刷プレビュー")
 	_view_tabs.tab_changed.connect(func(i: int) -> void:
-		_pattern_view.visible = i == 0
-		_preview_view.visible = i == 1
+		_pattern_view.visible = i == TAB_PATTERN
+		_board_view.visible = i == TAB_BOARD
+		_preview_view.visible = i == TAB_PRINT
 		_fit_2d()
 	)
 	wrap.add_child(_view_tabs)
@@ -334,19 +405,28 @@ func _build_2d_view() -> Control:
 	_preview_view = PrintPreviewView.new()
 	_preview_view.visible = false
 	vp.add_child(_preview_view)
+	_board_view = BoardView.new()
+	_board_view.visible = false
+	vp.add_child(_board_view)
 	_camera_2d = PanZoomCamera.new()
 	vp.add_child(_camera_2d)
 	_camera_2d.clicked.connect(_on_2d_clicked)
+	_camera_2d.left_pressed.connect(_on_board_pressed)
+	_camera_2d.left_dragged.connect(_on_board_dragged)
+	_camera_2d.left_released.connect(_on_board_released)
 	_camera_2d.view_changed.connect(func() -> void:
 		_pattern_view.set_zoom(_camera_2d.zoom.x)
 		_preview_view.set_zoom(_camera_2d.zoom.x)
+		_board_view.set_zoom(_camera_2d.zoom.x)
 	)
 	return wrap
 
 
 func _fit_2d() -> void:
-	if _view_tabs.current_tab == 1:
+	if _view_tabs.current_tab == TAB_PRINT:
 		_camera_2d.fit(_preview_view.content_rect())
+	elif _view_tabs.current_tab == TAB_BOARD:
+		_camera_2d.fit(_board_view.board_rect())
 	else:
 		_camera_2d.fit(_pattern_view.content_rect())
 
@@ -515,6 +595,39 @@ func _build_side_panel() -> Control:
 	)
 	box.add_child(_row("これより急な折り目は切る", fold_spin,
 		"曲げ角（平らなら 0°）。段ボールは鋭角に折れないため、この角度を超える辺は折らずに切り離します。"))
+	_max_w_spin = _spin(0.0, 3000.0, 1.0, _pattern_settings.max_piece_w_mm, "")
+	_max_h_spin = _spin(0.0, 3000.0, 1.0, _pattern_settings.max_piece_h_mm, " mm")
+	_max_w_spin.value_changed.connect(func(v: float) -> void:
+		_pattern_settings.max_piece_w_mm = v
+		_update_checks()
+	)
+	_max_h_spin.value_changed.connect(func(v: float) -> void:
+		_pattern_settings.max_piece_h_mm = v
+		_update_checks()
+	)
+	var max_row := _row("パーツの最大サイズ", _max_w_spin,
+		"これより大きいパーツは辺を切って分けます（のりしろ込み、向きは問いません）。0 なら分けません。\n自動展開のときと「大きいパーツを分割」で使います。")
+	var x_label := Label.new()
+	x_label.text = "×"
+	max_row.add_child(x_label)
+	max_row.add_child(_max_h_spin)
+	box.add_child(max_row)
+	var max_btns := HBoxContainer.new()
+	for item in [["板の大きさ", func() -> void: _set_max_piece(_board_settings.sheet_w_mm - 2.0 * _board_settings.margin_mm, _board_settings.sheet_h_mm - 2.0 * _board_settings.margin_mm)],
+			["用紙の印刷範囲", func() -> void: _set_max_piece(_print_settings.content_rect().size.x, _print_settings.content_rect().size.y)],
+			["なし", func() -> void: _set_max_piece(0.0, 0.0)]]:
+		var b := Button.new()
+		b.text = item[0]
+		b.focus_mode = Control.FOCUS_NONE
+		b.pressed.connect(item[1])
+		max_btns.add_child(b)
+	box.add_child(max_btns)
+	var split_btn := Button.new()
+	split_btn.text = "大きいパーツを分割する"
+	split_btn.tooltip_text = "今の展開（手で編集した状態）のまま、最大サイズを超えるパーツだけを分けます。"
+	split_btn.focus_mode = Control.FOCUS_NONE
+	split_btn.pressed.connect(_split_action)
+	box.add_child(split_btn)
 
 	# ---- 型紙の情報
 	box.add_child(HSeparator.new())
@@ -522,11 +635,104 @@ func _build_side_panel() -> Control:
 	_pattern_stats = _rich()
 	box.add_child(_pattern_stats)
 
+	# ---- 確認
+	box.add_child(HSeparator.new())
+	box.add_child(_heading("確認"))
+	_checks_label = _rich()
+	_checks_label.meta_clicked.connect(func(meta: Variant) -> void:
+		var pi := int(str(meta))
+		if _pattern != null and pi >= 0 and pi < _pattern.pieces.size():
+			_select(-1, _pattern.pieces[pi].island_id)
+	)
+	box.add_child(_checks_label)
+
+	# ---- 組み立て順
+	box.add_child(HSeparator.new())
+	box.add_child(_heading("組み立て順"))
+	box.add_child(_note("クリックすると 3D でその手順を表示します（オレンジ = 今貼るパーツ、辺だけ = まだ）"))
+	var step_row := HBoxContainer.new()
+	for item in [["◀ 前", func() -> void: _show_step(maxi(0, _step_index - 1))],
+			["次 ▶", func() -> void: _show_step(_step_index + 1)],
+			["表示をやめる", func() -> void: _show_step(-1)]]:
+		var b := Button.new()
+		b.text = item[0]
+		b.focus_mode = Control.FOCUS_NONE
+		b.pressed.connect(item[1])
+		step_row.add_child(b)
+	box.add_child(step_row)
+	_step_label = _note("")
+	_step_label.add_theme_color_override("font_color", Color(1.0, 0.75, 0.45))
+	box.add_child(_step_label)
+	_assembly_label = _rich()
+	_assembly_label.meta_clicked.connect(func(meta: Variant) -> void: _show_step(int(str(meta))))
+	box.add_child(_assembly_label)
+
 	# ---- 部位
 	box.add_child(HSeparator.new())
 	box.add_child(_heading("部位と重さ"))
 	_parts_box = VBoxContainer.new()
 	box.add_child(_parts_box)
+
+	# ---- 板への配置
+	box.add_child(HSeparator.new())
+	box.add_child(_heading("板への配置"))
+	var sheet_w := _spin(100.0, 3000.0, 10.0, _board_settings.sheet_w_mm, "")
+	var sheet_h := _spin(100.0, 3000.0, 10.0, _board_settings.sheet_h_mm, " mm")
+	sheet_w.value_changed.connect(func(v: float) -> void:
+		_board_settings.sheet_w_mm = v
+		_on_board_settings_changed()
+	)
+	sheet_h.value_changed.connect(func(v: float) -> void:
+		_board_settings.sheet_h_mm = v
+		_on_board_settings_changed()
+	)
+	var sheet_row := _row("板の大きさ", sheet_w, "手持ちの段ボール板（箱を切り開いた板など）の大きさ。")
+	var sx := Label.new()
+	sx.text = "×"
+	sheet_row.add_child(sx)
+	sheet_row.add_child(sheet_h)
+	box.add_child(sheet_row)
+	var flute_dir := OptionButton.new()
+	flute_dir.add_item("縦（板の高さ方向）")
+	flute_dir.add_item("横（板の幅方向）")
+	flute_dir.select(0 if _board_settings.flute_vertical else 1)
+	flute_dir.item_selected.connect(func(i: int) -> void:
+		_board_settings.flute_vertical = i == 0
+		_on_board_settings_changed()
+	)
+	box.add_child(_row("板の段目の向き", flute_dir, "段ボールの断面の波（中芯）が通っている向き。板の端を見ると分かります。"))
+	var align := CheckBox.new()
+	align.text = "パーツの段目を板にそろえる（折り線と段目を平行に）"
+	align.tooltip_text = "段目と平行な折り線はきれいに折れます。オフにすると向きを気にせず詰めます。"
+	align.button_pressed = _board_settings.align_flute
+	align.toggled.connect(func(on: bool) -> void:
+		_board_settings.align_flute = on
+		_on_board_settings_changed()
+	)
+	box.add_child(align)
+	var gap := _spin(0.0, 30.0, 0.5, _board_settings.gap_mm, " mm")
+	gap.value_changed.connect(func(v: float) -> void:
+		_board_settings.gap_mm = v
+		_on_board_settings_changed()
+	)
+	box.add_child(_row("パーツの間隔", gap, "カッターを入れる余裕。"))
+	_board_stats = _rich()
+	box.add_child(_board_stats)
+	var board_btns := HBoxContainer.new()
+	var reset_btn := Button.new()
+	reset_btn.text = "自動で並べ直す"
+	reset_btn.tooltip_text = "手で動かした配置を捨てて、自動で並べ直します（元に戻せます）。"
+	reset_btn.focus_mode = Control.FOCUS_NONE
+	reset_btn.pressed.connect(_reset_placements)
+	board_btns.add_child(reset_btn)
+	var bsvg := Button.new()
+	bsvg.text = "板ごとに SVG..."
+	bsvg.tooltip_text = "板 1 枚ごとの SVG を書き出します（レーザーカッターや大判印刷用）。"
+	bsvg.focus_mode = Control.FOCUS_NONE
+	bsvg.pressed.connect(func() -> void: _on_file_menu(MENU_EXPORT_BOARD_SVG))
+	board_btns.add_child(bsvg)
+	box.add_child(board_btns)
+	box.add_child(_note("「板の配置」タブでパーツをドラッグして動かせます。R: 回す\n動かすと、全部のパーツがその位置に固定されます。"))
 
 	# ---- 印刷
 	box.add_child(HSeparator.new())
@@ -581,6 +787,22 @@ func _build_side_panel() -> Control:
 		_rebuild_print_layout()
 	)
 	box.add_child(color)
+	var asm_check := CheckBox.new()
+	asm_check.text = "組み立て順のページを付ける"
+	asm_check.button_pressed = _print_settings.assembly_page
+	asm_check.toggled.connect(func(on: bool) -> void:
+		_print_settings.assembly_page = on
+		_rebuild_print_layout()
+	)
+	box.add_child(asm_check)
+	var ov_check := CheckBox.new()
+	ov_check.text = "板の配置図のページを付ける"
+	ov_check.button_pressed = _print_settings.board_overview
+	ov_check.toggled.connect(func(on: bool) -> void:
+		_print_settings.board_overview = on
+		_rebuild_print_layout()
+	)
+	box.add_child(ov_check)
 	_print_stats = _rich()
 	box.add_child(_print_stats)
 	var pdf_btn := Button.new()
@@ -747,6 +969,7 @@ func load_project(path: String) -> void:
 	_unfold_settings = p.unfold_settings
 	_pattern_settings = p.pattern_settings
 	_print_settings = p.print_settings
+	_board_settings = p.board_settings
 	_raw = p.raw
 	_current_path = p.source_name
 	_project_path = path
@@ -756,9 +979,11 @@ func load_project(path: String) -> void:
 	_body.add_child(_side_panel)
 	old.queue_free()
 	var saved_overrides := p.pattern_settings.owner_override.duplicate()
+	var saved_placements := p.board_settings.placements.duplicate(true)
 	_reprocess()  # 前処理と自動展開（履歴・指定はここで消える）
 	if p.edge_cut.size() == _mesh.edges.size() and p.edge_count == _mesh.edges.size():
 		_pattern_settings.owner_override = saved_overrides
+		_board_settings.placements = saved_placements
 		_set_unfold(Unfolder.build_from_cuts(_mesh, p.edge_cut, _unfold_settings))
 		_set_status("プロジェクトを開きました: " + path)
 	else:
@@ -779,6 +1004,7 @@ func save_project(path: String) -> void:
 	p.unfold_settings = _unfold_settings
 	p.pattern_settings = _pattern_settings
 	p.print_settings = _print_settings
+	p.board_settings = _board_settings
 	p.edge_cut = _unfold.edge_cut
 	p.edge_count = _mesh.edges.size()
 	var err := ProjectIO.save_file(path, p)
@@ -822,6 +1048,7 @@ func _reprocess() -> void:
 	# メッシュが変わると辺の番号が変わるので、編集履歴・選択・のりしろの指定は捨てる
 	_undo.clear_history()
 	_pattern_settings.owner_override.clear()
+	_board_settings.placements.clear()
 	_sel_edge = -1
 	_sel_island = -1
 	_run_unfold()
@@ -830,7 +1057,16 @@ func _reprocess() -> void:
 func _run_unfold() -> void:
 	if _mesh == null:
 		return
-	_set_unfold(Unfolder.unfold(_mesh, _unfold_settings))
+	_set_unfold(_auto_state())
+
+
+## 自動展開（最大サイズの指定があれば、大きいパーツを分割する）
+func _auto_state() -> UnfoldState:
+	var st := Unfolder.unfold(_mesh, _unfold_settings)
+	var lim := _pattern_settings.split_limit(_mesh)
+	if lim != Vector2.ZERO:
+		st = PieceSplitter.split(st, lim, _unfold_settings)
+	return st
 
 
 func _set_unfold(state: UnfoldState) -> void:
@@ -872,7 +1108,10 @@ func _rebuild_pattern() -> void:
 	lines.append("[color=#999999]型紙の生成 %d ms[/color]" % ms)
 	_pattern_stats.text = "\n".join(lines)
 	_update_parts()
+	_update_assembly()
+	_rebuild_board_layout()
 	_rebuild_print_layout()
+	_update_checks()
 
 
 ## 部位ごとの枚数・重さと、印刷に含めるかのチェック
@@ -891,7 +1130,9 @@ func _update_parts() -> void:
 				_print_settings.excluded_groups.erase(gi)
 			else:
 				_print_settings.excluded_groups[gi] = true
+			_rebuild_board_layout()
 			_rebuild_print_layout()
+			_update_checks()
 		)
 		row.add_child(check)
 		var name_label := Label.new()
@@ -911,6 +1152,14 @@ func _rebuild_print_layout() -> void:
 	if _pattern == null:
 		return
 	_print_layout = PrintLayout.build(_pattern, _print_settings, _current_path.get_file())
+	if _print_settings.board_overview:
+		_print_layout.add_board_pages(_board_layout)
+	if _print_settings.assembly_page:
+		var printed: Array = []
+		for st in _steps:
+			if not _print_settings.excluded_groups.has(st.group):
+				printed.append(st)
+		_print_layout.add_assembly_pages(_pattern, printed)
 	_preview_view.set_layout(_print_layout)
 	var tiled := 0
 	for pg in _print_layout.pages:
@@ -926,6 +1175,196 @@ func _rebuild_print_layout() -> void:
 		t += "\n[color=#ffb347]▲ 完成サイズを %.0f mm 以下にすると分割せずに印刷できます[/color]" % fit
 	t += "\n[color=#999999]印刷範囲 %.0f × %.0f mm[/color]" % [c.size.x, c.size.y]
 	_print_stats.text = t
+
+
+# ================================================================ 板への配置・確認・組み立て順
+
+func _rebuild_board_layout() -> void:
+	if _pattern == null:
+		return
+	_board_layout = BoardLayout.build(_pattern, _board_settings, _print_settings.excluded_groups)
+	_board_view.set_board(_board_layout, _print_settings, _current_path.get_file())
+	_board_view.set_zoom(_camera_2d.zoom.x)
+	_board_view.set_selected_piece(_sel_island)
+	var pc := _board_layout.problem_counts()
+	var t := "%.0f × %.0f mm の板 [b]%d[/b] 枚（使用率 %.0f%%）" % [_board_settings.sheet_w_mm, _board_settings.sheet_h_mm,
+		_board_layout.sheet_count, _board_layout.usage() * 100.0]
+	if not _board_layout.unplaced.is_empty():
+		t += "\n[color=#ffb347]▲ 板に入らないパーツ: %d[/color]" % _board_layout.unplaced.size()
+	if pc.overlap > 0:
+		t += "\n[color=#ffb347]▲ 重なっているパーツ: %d[/color]" % pc.overlap
+	if pc.flute_off > 0:
+		t += "\n[color=#ffb347]▲ 段目が板とそろっていないパーツ: %d[/color]" % pc.flute_off
+	if not _board_settings.placements.is_empty():
+		t += "\n[color=#999999]手で置いた配置を使っています[/color]"
+	_board_stats.text = t
+
+
+func _on_board_settings_changed() -> void:
+	_rebuild_board_layout()
+	_rebuild_print_layout()
+	_update_checks()
+	_set_dirty(true)
+
+
+func _update_checks() -> void:
+	if _pattern == null:
+		return
+	var lines := PackedStringArray()
+	for w in PatternChecker.check(_pattern):
+		lines.append("[color=#ffb347]▲[/color] [url=%d]%s[/url]" % [w.piece, w.text])
+	if _board_layout != null:
+		for pl in _board_layout.placements:
+			var name := _pattern.pieces[pl.piece].name
+			if _board_layout.unplaced.has(pl.piece):
+				lines.append("[color=#ffb347]▲[/color] [url=%d]%s: 板に入りません（板を大きくするか、最大サイズを決めて分割）[/url]" % [pl.piece, name])
+			elif pl.outside:
+				lines.append("[color=#ffb347]▲[/color] [url=%d]%s: 板からはみ出しています[/url]" % [pl.piece, name])
+			if pl.overlap:
+				lines.append("[color=#ffb347]▲[/color] [url=%d]%s: 板の上で他のパーツと重なっています[/url]" % [pl.piece, name])
+			if pl.flute_off:
+				lines.append("[color=#ffb347]▲[/color] [url=%d]%s: 段目の向きが板とそろっていません[/url]" % [pl.piece, name])
+	if lines.is_empty():
+		lines.append("[color=#7ccf7c]●[/color] 気になる所は見つかりませんでした")
+	else:
+		lines.append("[color=#999999]クリックでそのパーツを選びます[/color]")
+	_checks_label.text = "\n".join(lines)
+
+
+func _update_assembly() -> void:
+	_steps = AssemblyPlanner.plan(_pattern)
+	var lines := PackedStringArray()
+	var group := -1
+	for i in _steps.size():
+		var st: AssemblyPlanner.Step = _steps[i]
+		if st.group != group:
+			group = st.group
+			lines.append("[b]%s[/b]" % _pattern.part_names[group])
+		var text := AssemblyPlanner.step_text(_pattern, i, st)
+		if i == _step_index:
+			text = "[color=#ffb060]%s[/color]" % text
+		lines.append("[url=%d]%s[/url]" % [i, text])
+	_assembly_label.text = "\n".join(lines)
+	# パーツが変わったら手順の表示はやめる
+	if _step_index >= _steps.size():
+		_step_index = -1
+	if _step_index >= 0:
+		_apply_step_view()
+	else:
+		_mesh_view.clear_step_view()
+		_step_label.text = ""
+
+
+func _show_step(i: int) -> void:
+	if i < 0 or i >= _steps.size():
+		_step_index = -1
+		_mesh_view.clear_step_view()
+		_step_label.text = ""
+	else:
+		_step_index = i
+		_apply_step_view()
+	_update_assembly()
+
+
+func _apply_step_view() -> void:
+	var cur: AssemblyPlanner.Step = _steps[_step_index]
+	var done := {}
+	for j in _step_index:
+		var st: AssemblyPlanner.Step = _steps[j]
+		if st.group == cur.group:
+			done[_pattern.pieces[st.piece].island_id] = true
+	_mesh_view.set_step_view(done, _pattern.pieces[cur.piece].island_id)
+	_step_label.text = "手順 %d / %d: %s" % [_step_index + 1, _steps.size(), AssemblyPlanner.step_text(_pattern, _step_index, cur)]
+
+
+# ---- 板の上でパーツを動かす
+
+func _on_board_pressed(world: Vector2) -> void:
+	if _view_tabs.current_tab != TAB_BOARD or _board_layout == null:
+		return
+	var pi := _board_view.pick_piece(world)
+	_drag_piece = -1
+	if pi < 0:
+		_select(-1, -1)
+		return
+	_select(-1, _pattern.pieces[pi].island_id)
+	_drag_piece = pi
+	_drag_start = _board_view.world_to_sheet(world)
+	_drag_from_xf = _board_layout.placement_of(pi).xf
+
+
+func _drag_target(world: Vector2) -> Array:
+	var cur: Array = _board_view.world_to_sheet(world)
+	var delta: Vector2 = (cur[1] as Vector2) - (_drag_start[1] as Vector2)
+	return [cur[0], Transform2D(0.0, delta) * _drag_from_xf]
+
+
+func _on_board_dragged(world: Vector2) -> void:
+	if _drag_piece < 0:
+		return
+	var t := _drag_target(world)
+	_board_view.set_drag(_drag_piece, t[0], t[1])
+
+
+func _on_board_released(world: Vector2, moved: bool) -> void:
+	if _drag_piece < 0:
+		return
+	var pi := _drag_piece
+	_drag_piece = -1
+	_board_view.clear_drag()
+	if not moved:
+		return
+	var t := _drag_target(world)
+	_commit_placement(pi, t[0], t[1], "パーツを動かしました")
+
+
+## 選んだパーツを回す。段目をそろえる設定なら 180°（段目の向きを保つ）、そうでなければ 90°
+func _rotate_selected_piece() -> void:
+	if _board_layout == null or _sel_island < 0:
+		_edit_message.text = "回すパーツを選んでください"
+		return
+	var pl := _board_layout.placement_of(_sel_island)
+	if pl == null:
+		return
+	var pc := _pattern.pieces[pl.piece]
+	var angle := PI if _board_settings.align_flute and BoardLayout.has_folds(pc) else PI / 2
+	var c := LayoutUtil.bounds(pl.xf * pc.local_points()).get_center()
+	var xf := Transform2D(0.0, c) * Transform2D(angle, Vector2.ZERO) * Transform2D(0.0, -c) * pl.xf
+	_commit_placement(pl.piece, pl.sheet, xf, "パーツを回しました")
+
+
+## 1 つのパーツを動かす。他のパーツも今の位置に固定する（自動配置で動いてしまわないように）
+func _commit_placement(piece: int, sheet: int, xf: Transform2D, label: String) -> void:
+	var pls := {}
+	for pl in _board_layout.placements:
+		if _board_layout.unplaced.has(pl.piece) and pl.piece != piece:
+			continue
+		var pc := _pattern.pieces[pl.piece]
+		pls[BoardLayout.key(pc)] = BoardLayout.anchor_entry(pc, pl.sheet, pl.xf)
+	var moved := _pattern.pieces[piece]
+	pls[BoardLayout.key(moved)] = BoardLayout.anchor_entry(moved, sheet, xf)
+	_commit_placements(label, pls)
+
+
+func _reset_placements() -> void:
+	if _board_settings.placements.is_empty():
+		_rebuild_board_layout()
+		return
+	_commit_placements("板の配置を自動で並べ直しました", {})
+
+
+func _commit_placements(label: String, pls: Dictionary) -> void:
+	var old := _board_settings.placements.duplicate(true)
+	_undo.create_action(label)
+	_undo.add_do_method(_apply_placements.bind(pls.duplicate(true)))
+	_undo.add_undo_method(_apply_placements.bind(old))
+	_undo.commit_action()
+	_set_status(label)
+
+
+func _apply_placements(pls: Dictionary) -> void:
+	_board_settings.placements = pls.duplicate(true)
+	_on_board_settings_changed()
 
 
 func _apply_calibration(measured: float) -> void:
@@ -1016,6 +1455,7 @@ func _refresh_selection() -> void:
 		_sel_island = -1
 	_mesh_view.set_selection(_sel_edge, _sel_island)
 	_pattern_view.set_selection(_sel_edge, _sel_island)
+	_board_view.set_selected_piece(_sel_island)
 	_sel_label.text = _selection_text()
 
 
@@ -1092,8 +1532,36 @@ func _flip_selected_tab() -> void:
 func _auto_unfold_action() -> void:
 	if _mesh == null:
 		return
-	var auto := Unfolder.unfold(_mesh, _unfold_settings)
+	var auto := _auto_state()
 	_commit_edit("自動展開しました", auto.edge_cut, {})
+
+
+func _set_max_piece(w: float, h: float) -> void:
+	_pattern_settings.max_piece_w_mm = w
+	_pattern_settings.max_piece_h_mm = h
+	_max_w_spin.set_value_no_signal(w)
+	_max_h_spin.set_value_no_signal(h)
+	_update_checks()
+
+
+## 今の展開のまま、最大サイズを超えるパーツを分ける
+func _split_action() -> void:
+	if _unfold == null:
+		return
+	var lim := _pattern_settings.split_limit(_mesh)
+	if lim == Vector2.ZERO:
+		_edit_message.text = "パーツの最大サイズを指定してください"
+		return
+	var st := PieceSplitter.split(_unfold, lim, _unfold_settings)
+	if st.edge_cut == _unfold.edge_cut:
+		var left := PieceSplitter.oversized(_unfold, lim).size()
+		_edit_message.text = "分割の必要はありません" if left == 0 else "これ以上分けられません（1 枚の面が最大サイズより大きい）"
+		return
+	_edit_message.text = ""
+	var left := PieceSplitter.oversized(st, lim).size()
+	_commit_edit("大きいパーツを分割しました（%d → %d 枚）" % [_unfold.islands.size(), st.islands.size()], st.edge_cut, _pattern_settings.owner_override)
+	if left > 0:
+		_edit_message.text = "%d 枚は 1 枚の面が大きすぎて、最大サイズに収まりません" % left
 
 
 func _do_undo() -> void:
@@ -1130,7 +1598,7 @@ func _on_file_menu(id: int) -> void:
 			_save_dialog.filters = PackedStringArray(["*.pcm ; プロジェクト"])
 			_save_dialog.current_file = (_project_path.get_file() if not _project_path.is_empty() else _current_path.get_file().get_basename() + ".pcm")
 			_save_dialog.popup_centered_ratio(0.6)
-		MENU_EXPORT_PDF, MENU_EXPORT_SVG, MENU_EXPORT_TEST:
+		MENU_EXPORT_PDF, MENU_EXPORT_SVG, MENU_EXPORT_TEST, MENU_EXPORT_BOARD_SVG:
 			if _pattern == null:
 				return
 			_save_kind = id
@@ -1142,6 +1610,9 @@ func _on_file_menu(id: int) -> void:
 				MENU_EXPORT_SVG:
 					_save_dialog.filters = PackedStringArray(["*.svg ; SVG"])
 					_save_dialog.current_file = base + "_pattern.svg"
+				MENU_EXPORT_BOARD_SVG:
+					_save_dialog.filters = PackedStringArray(["*.svg ; SVG"])
+					_save_dialog.current_file = base + "_board.svg"
 				MENU_EXPORT_TEST:
 					_save_dialog.filters = PackedStringArray(["*.pdf ; PDF"])
 					_save_dialog.current_file = "test_piece_%.1fmm.pdf" % _pattern_settings.board.thickness_mm
@@ -1169,6 +1640,20 @@ func _on_save_path(path: String) -> void:
 			var svg := SvgCanvas.new()
 			PageRenderer.render_all(PrintLayout.build_single_sheet(_pattern, _print_settings, _current_path.get_file()), svg)
 			err = svg.save(path)
+		MENU_EXPORT_BOARD_SVG:
+			# name.svg → name_1.svg, name_2.svg, …（板ごと）
+			var base_path := path.get_basename() if path.get_extension().to_lower() == "svg" else path
+			var lay := _board_layout.to_print_layout(_print_settings, _current_path.get_file())
+			for i in lay.pages.size():
+				var svg := SvgCanvas.new()
+				PageRenderer.render_page(lay, i, svg)
+				err = svg.save("%s_%d.svg" % [base_path, i + 1])
+				if err != OK:
+					break
+			path = "%s_1.svg（%d 枚）" % [base_path, lay.pages.size()]
+			if err == OK:
+				_set_status("書き出しました: " + path)
+			return
 	if err != OK:
 		_set_status("書き出しに失敗しました（%s）: %s" % [error_string(err), path], true)
 		return

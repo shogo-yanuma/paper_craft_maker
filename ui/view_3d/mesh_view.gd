@@ -16,8 +16,9 @@ const FACE_SHADER := """
 shader_type spatial;
 render_mode cull_disabled;
 uniform vec3 back_color : source_color = vec3(0.85, 0.25, 0.25);
+uniform bool tint_back = true;
 void fragment() {
-	ALBEDO = FRONT_FACING ? COLOR.rgb : back_color;
+	ALBEDO = FRONT_FACING ? COLOR.rgb : (tint_back ? back_color : COLOR.rgb * 0.55);
 	ROUGHNESS = 0.9;
 	SPECULAR = 0.1;
 }
@@ -41,6 +42,11 @@ var _island_index_in_group := PackedInt32Array()
 ## 当たり判定用の三角形 [a, b, c, face]
 var _tris: Array = []
 var _edges_mi: MeshInstance3D
+## 組み立て手順の表示: 組んだパーツ（島番号 → true）と、今貼るパーツ。無効なら _step_active = false
+var _step_active := false
+var _step_done := {}
+var _step_current := -1
+const COLOR_STEP := Color(1.0, 0.62, 0.2)
 
 
 func _ready() -> void:
@@ -83,7 +89,29 @@ func _face_color(fi: int) -> Color:
 		col = PatternView.part_color(_mesh.faces[fi].group, _island_index_in_group[isl]).lightened(0.15 * float(fi % 3)).darkened(0.12)
 		if _state.face_island[fi] == _sel_island:
 			col = col.lerp(Color(1.0, 0.55, 0.15), 0.45)
+		if _step_active and isl == _step_current:
+			col = COLOR_STEP.lightened(0.1 * float(fi % 3))
 	return col
+
+
+## 組み立て手順の表示（まだ組まないパーツは辺だけ表示する）
+func set_step_view(done: Dictionary, current: int) -> void:
+	_step_active = true
+	_step_done = done
+	_step_current = current
+	# 組み途中は内側（裏面）が見えるのが普通なので、赤くせずに暗くする
+	(_faces_mi.material_override as ShaderMaterial).set_shader_parameter("tint_back", false)
+	if _mesh != null:
+		_faces_mi.mesh = _build_faces(_mesh)
+
+
+func clear_step_view() -> void:
+	if not _step_active:
+		return
+	_step_active = false
+	(_faces_mi.material_override as ShaderMaterial).set_shader_parameter("tint_back", true)
+	if _mesh != null:
+		_faces_mi.mesh = _build_faces(_mesh)
 
 
 func edge_color(e: PCEdge, edge_index := -1) -> Color:
@@ -196,6 +224,10 @@ func _build_faces(mesh: PCMesh) -> ArrayMesh:
 	var colors := PackedColorArray()
 	for fi in mesh.faces.size():
 		var f := mesh.faces[fi]
+		if _step_active and _state != null:
+			var isl := _state.face_island[fi]
+			if isl != _step_current and not _step_done.has(isl):
+				continue
 		var col := _face_color(fi)
 		var tris := mesh.triangulate_face(fi)
 		for t in range(0, tris.size(), 3):

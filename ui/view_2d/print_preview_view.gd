@@ -13,14 +13,25 @@ class RecordingCanvas:
 	var commands: Array = []
 	var page_offsets: PackedVector2Array = PackedVector2Array()
 	var page_sizes: PackedVector2Array = PackedVector2Array()
+	var page_gap: float = PAGE_GAP
+	## 1 段に並べるページ数（0 = 1 段に全部）。段は下へ増やす
+	var page_columns: int = 0
 	var _offset := Vector2.ZERO
 	var _cursor_x := 0.0
+	var _cursor_y := 0.0
+	var _row_h := 0.0
 
 	func begin_page(size_mm: Vector2) -> void:
-		_offset = Vector2(_cursor_x, 0.0)
+		var idx := page_sizes.size()
+		if page_columns > 0 and idx > 0 and idx % page_columns == 0:
+			_cursor_x = 0.0
+			_cursor_y -= _row_h + page_gap
+			_row_h = 0.0
+		_row_h = maxf(_row_h, size_mm.y)
+		_offset = Vector2(_cursor_x, _cursor_y)
 		page_offsets.append(_offset)
 		page_sizes.append(size_mm)
-		_cursor_x += size_mm.x + PAGE_GAP
+		_cursor_x += size_mm.x + page_gap
 
 	func stroke(pts: PackedVector2Array, closed: bool, color: Color, width: float, dash := PackedFloat32Array()) -> void:
 		commands.append(["stroke", _shift(pts), closed, color, width, dash])
@@ -37,10 +48,16 @@ class RecordingCanvas:
 
 var _canvas: RecordingCanvas
 var _zoom := 1.0
+## ページ（板）の色と間隔
+var page_color := Color.WHITE
+var page_gap := PAGE_GAP
+var page_columns := 0
 
 
 func set_layout(layout: PrintLayout) -> void:
 	_canvas = RecordingCanvas.new()
+	_canvas.page_gap = page_gap
+	_canvas.page_columns = page_columns
 	if layout != null:
 		PageRenderer.render_all(layout, _canvas)
 	queue_redraw()
@@ -79,7 +96,7 @@ func _draw() -> void:
 		var s := _canvas.page_sizes[i]
 		var r := Rect2(_v(o + Vector2(0, s.y)), s)
 		draw_rect(Rect2(r.position + Vector2(3, 3) / _zoom, r.size), Color(0, 0, 0, 0.35))  # 影
-		draw_rect(r, Color.WHITE)
+		draw_rect(r, page_color)
 	var font := ThemeDB.fallback_font
 	for c in _canvas.commands:
 		match c[0]:

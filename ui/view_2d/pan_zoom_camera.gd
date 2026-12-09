@@ -5,11 +5,17 @@ extends Camera2D
 signal view_changed
 ## 左クリック（world_pos は表示座標）
 signal clicked(world_pos: Vector2, double: bool)
+## 左ボタンのドラッグ（板の配置でパーツを動かす）
+signal left_pressed(world_pos: Vector2)
+signal left_dragged(world_pos: Vector2)
+signal left_released(world_pos: Vector2, moved: bool)
 
 const MIN_ZOOM := 0.02
 const MAX_ZOOM := 200.0
 
 var _dragging := false
+var _left_down := false
+var _left_moved := false
 var _press_pos := Vector2.INF
 var _fit_rect := Rect2(-500, -500, 1000, 1000)
 
@@ -45,14 +51,26 @@ func _unhandled_input(event: InputEvent) -> void:
 					_press_pos = Vector2.INF
 				elif mb.pressed:
 					_press_pos = mb.position
-				elif _press_pos.distance_to(mb.position) < 5.0:
-					clicked.emit(get_global_mouse_position(), false)
+					_left_down = true
+					_left_moved = false
+					left_pressed.emit(get_global_mouse_position())
+				else:
+					if _left_down:
+						_left_down = false
+						left_released.emit(get_global_mouse_position(), _left_moved)
+					if _press_pos.distance_to(mb.position) < 5.0:
+						clicked.emit(get_global_mouse_position(), false)
 					_press_pos = Vector2.INF
 			MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
 				_dragging = mb.pressed
 	elif event is InputEventMouseMotion and _dragging:
 		position -= (event as InputEventMouseMotion).relative / zoom.x
 		view_changed.emit()
+	elif event is InputEventMouseMotion and _left_down:
+		if _press_pos.distance_to((event as InputEventMouseMotion).position) >= 5.0:
+			_left_moved = true
+		if _left_moved:
+			left_dragged.emit(get_global_mouse_position())
 	elif event is InputEventPanGesture:
 		position += (event as InputEventPanGesture).delta * 20.0 / zoom.x
 		view_changed.emit()
