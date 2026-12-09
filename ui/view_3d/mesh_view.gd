@@ -31,7 +31,15 @@ var show_edges: bool = true:
 			_edges_mi.visible = v
 
 var _state: UnfoldState
+var _mesh: PCMesh
 var _faces_mi: MeshInstance3D
+var _sel_edge_mi: MeshInstance3D
+var _sel_edge := -1
+var _sel_island := -1
+## パーツ → 部位の中で何枚目か（色分け用）
+var _island_index_in_group := PackedInt32Array()
+## 当たり判定用の三角形 [a, b, c, face]
+var _tris: Array = []
 var _edges_mi: MeshInstance3D
 
 
@@ -52,6 +60,16 @@ func _ready() -> void:
 	_edges_mi.visible = show_edges
 	add_child(_edges_mi)
 
+	_sel_edge_mi = MeshInstance3D.new()
+	var smat := StandardMaterial3D.new()
+	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	smat.albedo_color = Color(1.0, 0.45, 0.05)
+	smat.no_depth_test = true
+	smat.render_priority = 1
+	_sel_edge_mi.material_override = smat
+	_sel_edge_mi.visible = false
+	add_child(_sel_edge_mi)
+
 
 static func face_color(index: int) -> Color:
 	return Color.from_hsv(fmod(index * 0.618034, 1.0), 0.22, 0.80)
@@ -59,9 +77,13 @@ static func face_color(index: int) -> Color:
 
 ## 展開済みならパーツの色（2D ビューと同じ）、未展開なら面ごとの色。
 func _face_color(fi: int) -> Color:
+	var col := face_color(fi)
 	if _state != null and _state.face_island[fi] >= 0:
-		return PatternView.island_color(_state.face_island[fi]).lightened(0.15 * float(fi % 3)).darkened(0.12)
-	return face_color(fi)
+		var isl := _state.face_island[fi]
+		col = PatternView.part_color(_mesh.faces[fi].group, _island_index_in_group[isl]).lightened(0.15 * float(fi % 3)).darkened(0.12)
+		if _state.face_island[fi] == _sel_island:
+			col = col.lerp(Color(1.0, 0.55, 0.15), 0.45)
+	return col
 
 
 func edge_color(e: PCEdge, edge_index := -1) -> Color:
@@ -84,8 +106,83 @@ func edge_color(e: PCEdge, edge_index := -1) -> Color:
 ## state を渡すと、面をパーツごとに色分けし、切る辺を強調する。
 func set_mesh(mesh: PCMesh, state: UnfoldState = null) -> void:
 	_state = state
+	_mesh = mesh
+	_island_index_in_group = PackedInt32Array()
+	if state != null:
+		var per_group := {}
+		for isl in state.islands:
+			var g := mesh.faces[isl.face_ids[0]].group
+			var n: int = per_group.get(g, 0)
+			per_group[g] = n + 1
+			_island_index_in_group.append(n)
 	_faces_mi.mesh = _build_faces(mesh)
 	_edges_mi.mesh = _build_edges(mesh)
+	_tris.clear()
+	for fi in mesh.faces.size():
+		var t := mesh.triangulate_face(fi)
+		for k in range(0, t.size(), 3):
+			_tris.append([mesh.vertices[t[k]], mesh.vertices[t[k + 1]], mesh.vertices[t[k + 2]], fi])
+	_update_edge_marker()
+
+
+## 選択の強調表示（-1 で解除）
+func set_selection(edge: int, island: int) -> void:
+	var refresh_faces := island != _sel_island
+	_sel_edge = edge
+	_sel_island = island
+	if _mesh == null:
+		return
+	if refresh_faces:
+		_faces_mi.mesh = _build_faces(_mesh)
+	_update_edge_marker()
+
+
+func _update_edge_marker() -> void:
+	if _mesh == null or _sel_edge < 0 or _sel_edge >= _mesh.edges.size():
+		_sel_edge_mi.visible = false
+		return
+	var e := _mesh.edges[_sel_edge]
+	var a := _mesh.vertices[e.v0]
+	var b := _mesh.vertices[e.v1]
+	var cyl := CylinderMesh.new()
+	var r := _mesh.get_aabb().size.length() * 0.004
+	cyl.top_radius = r
+	cyl.bottom_radius = r
+	cyl.height = a.distance_to(b)
+	cyl.radial_segments = 8
+	_sel_edge_mi.mesh = cyl
+	var dir := (b - a).normalized()
+	var basis := Basis(Quaternion(Vector3.UP, dir)) if absf(dir.dot(Vector3.UP)) < 0.9999 else (Basis() if dir.y > 0.0 else Basis(Vector3.RIGHT, PI))
+	_sel_edge_mi.transform = Transform3D(basis, (a + b) * 0.5)
+	_sel_edge_mi.visible = true
+
+
+## 画面の点から面と、近くの辺を探す。{"face": int, "edge": int}（なければ -1）
+func pick(camera: Camera3D, screen_pos: Vector2, edge_px := 10.0) -> Dictionary:
+	var from := camera.project_ray_origin(screen_pos)
+	var dir := camera.project_ray_normal(screen_pos)
+	var best_t := INF
+	var face := -1
+	for t in _tris:
+		var hit: Variant = Geometry3D.ray_intersects_triangle(from, dir, t[0], t[1], t[2])
+		if hit != null:
+			var d := from.distance_to(hit)
+			if d < best_t:
+				best_t = d
+				face = t[3]
+	if face < 0:
+		return {"face": -1, "edge": -1}
+	var edge := -1
+	var best_px := edge_px
+	for ei in _mesh.face_edges[face]:
+		var e := _mesh.edges[ei]
+		var a := camera.unproject_position(_mesh.vertices[e.v0])
+		var b := camera.unproject_position(_mesh.vertices[e.v1])
+		var d := Geometry2D.get_closest_point_to_segment(screen_pos, a, b).distance_to(screen_pos)
+		if d < best_px:
+			best_px = d
+			edge = ei
+	return {"face": face, "edge": edge}
 
 
 func clear() -> void:

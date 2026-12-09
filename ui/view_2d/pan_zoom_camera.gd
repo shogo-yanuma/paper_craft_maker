@@ -3,11 +3,14 @@ extends Camera2D
 ## 2D ビュー用カメラ。ホイール: カーソル位置を中心にズーム、右/中ドラッグ: 移動、F: 全体表示
 
 signal view_changed
+## 左クリック（world_pos は表示座標）
+signal clicked(world_pos: Vector2, double: bool)
 
 const MIN_ZOOM := 0.02
 const MAX_ZOOM := 200.0
 
 var _dragging := false
+var _press_pos := Vector2.INF
 var _fit_rect := Rect2(-500, -500, 1000, 1000)
 
 
@@ -36,6 +39,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			MOUSE_BUTTON_WHEEL_DOWN:
 				if mb.pressed:
 					_zoom_at(mb.position, 1.0 / 1.15)
+			MOUSE_BUTTON_LEFT:
+				if mb.pressed and mb.double_click:
+					clicked.emit(get_global_mouse_position(), true)
+					_press_pos = Vector2.INF
+				elif mb.pressed:
+					_press_pos = mb.position
+				elif _press_pos.distance_to(mb.position) < 5.0:
+					clicked.emit(get_global_mouse_position(), false)
+					_press_pos = Vector2.INF
 			MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
 				_dragging = mb.pressed
 	elif event is InputEventMouseMotion and _dragging:

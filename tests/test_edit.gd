@@ -108,3 +108,31 @@ func test_owner_override_moves_tab() -> void:
 	var tab_piece_1 := 0 if not p1.pieces[0].tabs.is_empty() else 1
 	var tab_piece_2 := 0 if not p2.pieces[0].tabs.is_empty() else 1
 	assert_true(tab_piece_1 != tab_piece_2, "tab moved to the other piece")
+
+
+func test_pattern_view_pick() -> void:
+	var state := Unfolder.unfold(_cube())
+	var s := PatternSettings.new()
+	s.target_size_mm = 100.0
+	var pat := PatternBuilder.build(state, s)
+	var view := PatternView.new()
+	view.set_pattern(pat)
+	view.set_zoom(1.0)
+	var pc := pat.pieces[0]
+	var f: int = pc.faces.keys()[0]
+	var poly: PackedVector2Array = pc.faces[f]
+	# 面の中心 → パーツ
+	var c := pc.transform * Poly2D.centroid(poly)
+	var hit := view.pick(Vector2(c.x, -c.y))
+	assert_eq(hit.face, f)
+	assert_eq(hit.edge, -1)
+	# 辺の中点 → その辺
+	var m := pc.transform * ((poly[0] + poly[1]) * 0.5)
+	hit = view.pick(Vector2(m.x, -m.y))
+	assert_eq(hit.edge, state.mesh.face_edges[f][0])
+	# のりしろの上 → のりしろの辺
+	if not pc.tabs.is_empty():
+		var tc := pc.transform * Poly2D.centroid(pc.tabs[0])
+		hit = view.pick(Vector2(tc.x, -tc.y), 1.0)
+		assert_eq(hit.edge, pc.tab_edges[0])
+	view.free()

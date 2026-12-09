@@ -18,6 +18,7 @@ static func build(state: UnfoldState, s: PatternSettings) -> Pattern:
 	var pat := Pattern.new()
 	pat.settings = s
 	pat.part_names = mesh.groups.duplicate()
+	pat.mesh = mesh
 	pat.scale = s.scale_for(mesh)
 	var t := s.thickness()
 
@@ -64,9 +65,10 @@ static func build(state: UnfoldState, s: PatternSettings) -> Pattern:
 		var piece := _build_piece(state, isl, s, comp, owner, edge_number, pat, joint_tabs)
 		var g := mesh.faces[isl.face_ids[0]].group
 		piece.group = g
+		var n: int = per_group.get(g, 0)
+		per_group[g] = n + 1
+		piece.index_in_group = n
 		if multi:
-			var n: int = per_group.get(g, 0)
-			per_group[g] = n + 1
 			piece.name = "%s-%s" % [Pattern.part_prefix(mesh.groups[g], g), Pattern.piece_name(n)]
 			for lb in piece.labels:
 				if lb.is_piece_name:
@@ -244,6 +246,7 @@ static func _build_piece(state: UnfoldState, isl: PCIsland, s: PatternSettings, 
 					pat.dropped_tabs += 1
 					continue
 				piece.tabs.append(kept)
+				piece.tab_edges.append(ei)
 				joint_tabs[ei] = kept
 				pat.tab_count += 1
 				tab_sides[Vector2i(f, i)] = true

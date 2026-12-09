@@ -37,6 +37,8 @@ class Piece:
 	var island_id: int = 0
 	## 部位（PCMesh.groups のインデックス）
 	var group: int = 0
+	## 部位の中で何枚目か（0 始まり）
+	var index_in_group: int = 0
 	## face_id → 厚み補正後の面の多角形
 	var faces: Dictionary = {}
 	## 切り取り線（外周）。通常 1 つ
@@ -47,6 +49,8 @@ class Piece:
 	var slits: Array[PackedVector2Array] = []
 	var folds: Array[Fold] = []
 	var tabs: Array[PackedVector2Array] = []
+	## tabs[i] が付いている辺
+	var tab_edges: PackedInt32Array = PackedInt32Array()
 	## 留め穴の中心（直径は settings.hole_diameter_mm）
 	var holes_tie: PackedVector2Array = PackedVector2Array()
 	var labels: Array[TextLabel] = []
@@ -111,6 +115,8 @@ class Piece:
 
 
 var settings: PatternSettings
+## 元のメッシュ（辺の選択表示に使う）
+var mesh: PCMesh
 ## 部位の名前（メッシュの groups の写し）
 var part_names: PackedStringArray = PackedStringArray()
 ## モデル単位 → mm

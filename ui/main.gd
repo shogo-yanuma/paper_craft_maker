@@ -9,6 +9,8 @@ extends Control
 ##   --preview            2D ビューを印刷プレビューにする
 ##   --size=<mm>          完成サイズ（最大辺）
 ##   --export-pdf=<path>  型紙 PDF を書き出して終了（動作確認用）
+##   --select-edge=<n>    辺 n を選ぶ（--toggle で 切る⇔つなぐ）
+##   --select-face=<n>    面 n のパーツを選ぶ
 
 const SAMPLES := [
 	["立方体（三角形・頂点未統合）", "res://samples/cube_tri_unwelded.obj"],
@@ -47,6 +49,13 @@ var _save_dialog: FileDialog
 var _save_kind := MENU_EXPORT_PDF
 var _print_stats: RichTextLabel
 var _calib_result: Label
+
+# 選択と編集
+var _sel_edge := -1
+var _sel_island := -1
+var _sel_label: RichTextLabel
+var _edit_message: Label
+var _undo := UndoRedo.new()
 var _status: Label
 var _file_dialog: FileDialog
 
@@ -71,6 +80,9 @@ func _ready() -> void:
 	var zoom_piece := false
 	var export_pdf := ""
 	var size_override := 0.0
+	var select_edge := -1
+	var select_face := -1
+	var toggle := false
 	var preview := false
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--open="):
@@ -81,6 +93,12 @@ func _ready() -> void:
 			zoom_piece = true
 		elif arg.begins_with("--size="):
 			size_override = arg.trim_prefix("--size=").to_float()
+		elif arg.begins_with("--select-edge="):
+			select_edge = arg.trim_prefix("--select-edge=").to_int()
+		elif arg.begins_with("--select-face="):
+			select_face = arg.trim_prefix("--select-face=").to_int()
+		elif arg == "--toggle":
+			toggle = true
 		elif arg == "--preview":
 			preview = true
 		elif arg.begins_with("--export-pdf="):
@@ -101,11 +119,19 @@ func _ready() -> void:
 		return
 	if preview:
 		_view_tabs.current_tab = 1
+	if select_edge >= 0:
+		_handle_pick(select_edge, -1, toggle)
+	elif select_face >= 0:
+		_handle_pick(-1, select_face, false)
 	if zoom_piece and _pattern != null and not _pattern.pieces.is_empty():
 		var b := _pattern.pieces[0].sheet_bounds()
 		_camera_2d.fit(Rect2(Vector2(b.position.x, -b.end.y), b.size * Vector2(0.55, 0.55)))
 	if not screenshot.is_empty():
 		_take_screenshot_and_quit(screenshot)
+
+
+func _exit_tree() -> void:
+	_undo.free()  # UndoRedo は RefCounted ではないので明示的に解放する
 
 
 # ================================================================ UI 構築
@@ -170,6 +196,26 @@ func _build_menu() -> MenuBar:
 	file_menu.add_item("終了", MENU_QUIT, KEY_MASK_CMD_OR_CTRL | KEY_Q)
 	file_menu.id_pressed.connect(_on_file_menu)
 
+	var edit_menu := PopupMenu.new()
+	edit_menu.name = "編集"
+	bar.add_child(edit_menu)
+	edit_menu.add_item("元に戻す", 0, KEY_MASK_CMD_OR_CTRL | KEY_Z)
+	edit_menu.add_item("やり直す", 1, KEY_MASK_CMD_OR_CTRL | KEY_Y)
+	edit_menu.add_separator()
+	edit_menu.add_item("選んだ辺を 切る / つなぐ", 2, KEY_SPACE)
+	edit_menu.add_item("のりしろを反対側へ", 3, KEY_T)
+	edit_menu.add_item("自動展開をやり直す", 4)
+	edit_menu.add_item("選択を解除", 5, KEY_ESCAPE)
+	edit_menu.id_pressed.connect(func(id: int) -> void:
+		match id:
+			0: _do_undo()
+			1: _do_redo()
+			2: _toggle_selected_edge()
+			3: _flip_selected_tab()
+			4: _auto_unfold_action()
+			5: _select(-1, -1)
+	)
+
 	var view_menu := PopupMenu.new()
 	view_menu.name = "表示"
 	bar.add_child(view_menu)
@@ -225,6 +271,7 @@ func _build_3d_view() -> Control:
 
 	_camera = OrbitCamera.new()
 	vp.add_child(_camera)
+	_camera.clicked.connect(_on_3d_clicked)
 	_mesh_view = MeshView.new()
 	vp.add_child(_mesh_view)
 	return container
@@ -271,6 +318,7 @@ func _build_2d_view() -> Control:
 	vp.add_child(_preview_view)
 	_camera_2d = PanZoomCamera.new()
 	vp.add_child(_camera_2d)
+	_camera_2d.clicked.connect(_on_2d_clicked)
 	_camera_2d.view_changed.connect(func() -> void:
 		_pattern_view.set_zoom(_camera_2d.zoom.x)
 		_preview_view.set_zoom(_camera_2d.zoom.x)
@@ -296,7 +344,41 @@ func _build_side_panel() -> Control:
 	box.add_theme_constant_override("separation", 6)
 	scroll.add_child(box)
 
+	# ---- 選択と編集
+	box.add_child(_heading("選択と編集"))
+	_sel_label = _rich()
+	_sel_label.text = "[color=#999999]3D か型紙の辺・面をクリックして選びます[/color]"
+	box.add_child(_sel_label)
+	var edit_row := HBoxContainer.new()
+	var toggle_btn := Button.new()
+	toggle_btn.text = "切る / つなぐ"
+	toggle_btn.tooltip_text = "選んだ辺を切る、またはつなぐ（Space / ダブルクリック）"
+	toggle_btn.focus_mode = Control.FOCUS_NONE
+	toggle_btn.pressed.connect(_toggle_selected_edge)
+	edit_row.add_child(toggle_btn)
+	var flip_btn := Button.new()
+	flip_btn.text = "のりしろを反対側へ"
+	flip_btn.tooltip_text = "選んだ切る辺の、のりしろを付ける面を入れ替える（T）"
+	flip_btn.focus_mode = Control.FOCUS_NONE
+	flip_btn.pressed.connect(_flip_selected_tab)
+	edit_row.add_child(flip_btn)
+	box.add_child(edit_row)
+	var undo_row := HBoxContainer.new()
+	for item in [["元に戻す", _do_undo, "Ctrl+Z"], ["やり直す", _do_redo, "Ctrl+Y"], ["自動展開をやり直す", _auto_unfold_action, "手動の編集を捨てて自動で展開し直す"]]:
+		var b := Button.new()
+		b.text = item[0]
+		b.tooltip_text = item[2]
+		b.focus_mode = Control.FOCUS_NONE
+		b.pressed.connect(item[1])
+		undo_row.add_child(b)
+	box.add_child(undo_row)
+	_edit_message = _note("")
+	_edit_message.add_theme_color_override("font_color", Color(1.0, 0.7, 0.4))
+	box.add_child(_edit_message)
+	box.add_child(_note("クリック: 選択　ダブルクリック / Space: 切る⇔つなぐ　T: のりしろを反対側へ　Esc: 解除"))
+
 	# ---- 段ボールとサイズ
+	box.add_child(HSeparator.new())
 	box.add_child(_heading("段ボールとサイズ"))
 	_board_option = OptionButton.new()
 	for b in _boards:
@@ -402,7 +484,7 @@ func _build_side_panel() -> Control:
 	var fold_spin := _spin(0.0, 179.0, 1.0, _unfold_settings.max_fold_angle_deg, "°")
 	fold_spin.value_changed.connect(func(v: float) -> void:
 		_unfold_settings.max_fold_angle_deg = v
-		_run_unfold()
+		_auto_unfold_action()
 	)
 	box.add_child(_row("これより急な折り目は切る", fold_spin,
 		"曲げ角（平らなら 0°）。段ボールは鋭角に折れないため、この角度を超える辺は折らずに切り離します。"))
@@ -638,15 +720,26 @@ func _reprocess() -> void:
 		return
 	_mesh = MeshPipeline.process(_raw, _mesh_settings)
 	_update_mesh_stats()
+	# メッシュが変わると辺の番号が変わるので、編集履歴・選択・のりしろの指定は捨てる
+	_undo.clear_history()
+	_pattern_settings.owner_override.clear()
+	_sel_edge = -1
+	_sel_island = -1
 	_run_unfold()
 
 
 func _run_unfold() -> void:
 	if _mesh == null:
 		return
-	_unfold = Unfolder.unfold(_mesh, _unfold_settings)
+	_set_unfold(Unfolder.unfold(_mesh, _unfold_settings))
+
+
+func _set_unfold(state: UnfoldState) -> void:
+	_unfold = state
+	# パーツ番号が変わることがあるので、選択中のパーツは面から引き直す
 	_mesh_view.set_mesh(_mesh, _unfold)
 	_rebuild_pattern()
+	_refresh_selection()
 
 
 func _rebuild_pattern() -> void:
@@ -778,6 +871,142 @@ func _set_status(text: String, error := false) -> void:
 	_status.add_theme_color_override("font_color", Color(1, 0.5, 0.5) if error else Color(0.85, 0.85, 0.85))
 	if error:
 		push_warning(text)
+
+
+# ================================================================ 選択と編集
+
+func _on_3d_clicked(pos: Vector2, double: bool) -> void:
+	if _mesh == null:
+		return
+	var hit := _mesh_view.pick(_camera, pos)
+	_handle_pick(hit.edge, hit.face, double)
+
+
+func _on_2d_clicked(world: Vector2, double: bool) -> void:
+	if _pattern == null or _view_tabs.current_tab != 0:
+		return
+	var hit := _pattern_view.pick(world)
+	_handle_pick(hit.edge, hit.face, double)
+
+
+func _handle_pick(edge: int, face: int, double: bool) -> void:
+	_edit_message.text = ""
+	if edge >= 0:
+		_select(edge, -1)
+		if double:
+			_toggle_selected_edge()
+	elif face >= 0:
+		_select(-1, _unfold.face_island[face])
+	else:
+		_select(-1, -1)
+
+
+func _select(edge: int, island: int) -> void:
+	_sel_edge = edge
+	_sel_island = island
+	_refresh_selection()
+
+
+func _refresh_selection() -> void:
+	if _mesh == null:
+		return
+	if _sel_edge >= _mesh.edges.size():
+		_sel_edge = -1
+	if _sel_island >= _unfold.islands.size():
+		_sel_island = -1
+	_mesh_view.set_selection(_sel_edge, _sel_island)
+	_pattern_view.set_selection(_sel_edge, _sel_island)
+	_sel_label.text = _selection_text()
+
+
+func _selection_text() -> String:
+	if _sel_edge >= 0:
+		var e := _mesh.edges[_sel_edge]
+		var kind := "山折り" if e.dihedral > 0.0 else "谷折り"
+		if absf(e.dihedral) < deg_to_rad(0.5):
+			kind = "平ら"
+		var t := "[b]辺[/b]  %s %.0f°  長さ %.0f mm" % [kind, rad_to_deg(absf(e.dihedral)), _mesh.edge_length(_sel_edge) * _pattern.scale]
+		if not e.is_manifold():
+			t += "\n[color=#ffb347]穴の縁・非多様体の辺（つなげません）[/color]"
+		elif _unfold.is_cut(_sel_edge):
+			t += "\n状態: [b]切る[/b]（貼り合わせ）"
+			var owner: int = _pattern.joint_owner.get(_sel_edge, -1)
+			if owner >= 0:
+				var pc := _pattern.pieces[_unfold.face_island[owner]]
+				t += "　のりしろ: %s 側" % pc.name
+		else:
+			t += "\n状態: [b]折る[/b]"
+		return t
+	if _sel_island >= 0 and _sel_island < _pattern.pieces.size():
+		var pc := _pattern.pieces[_sel_island]
+		var isl := _unfold.islands[_sel_island]
+		return "[b]パーツ %s[/b]（部位 %s）\n面 %d 枚、%.0f × %.0f mm、%.0f g" % [
+			pc.name, _pattern.part_names[pc.group], isl.face_ids.size(),
+			pc.local_bounds().size.x, pc.local_bounds().size.y, _pattern_settings.board.weight_g(pc.area())]
+	return "[color=#999999]3D か型紙の辺・面をクリックして選びます[/color]"
+
+
+## 編集前後の状態（切る辺 + のりしろの指定）を記録して適用する
+func _commit_edit(label: String, cuts: PackedByteArray, overrides: Dictionary) -> void:
+	var old_cuts := _unfold.edge_cut.duplicate()
+	var old_over := _pattern_settings.owner_override.duplicate()
+	_undo.create_action(label)
+	_undo.add_do_method(_apply_edit.bind(cuts, overrides.duplicate()))
+	_undo.add_undo_method(_apply_edit.bind(old_cuts, old_over))
+	_undo.commit_action()
+	_set_status(label)
+
+
+func _apply_edit(cuts: PackedByteArray, overrides: Dictionary) -> void:
+	_pattern_settings.owner_override = overrides.duplicate()
+	_set_unfold(Unfolder.build_from_cuts(_mesh, cuts, _unfold_settings))
+
+
+func _toggle_selected_edge() -> void:
+	if _sel_edge < 0 or _unfold == null:
+		_edit_message.text = "辺を選んでください"
+		return
+	var was_cut := _unfold.is_cut(_sel_edge)
+	var r := UnfoldEditor.toggle(_unfold, _sel_edge, _unfold_settings)
+	if r.state == null:
+		_edit_message.text = r.error
+		return
+	_edit_message.text = ""
+	var overrides := _pattern_settings.owner_override.duplicate()
+	overrides.erase(_sel_edge)
+	_commit_edit("辺をつなぎました" if was_cut else "辺を切りました", (r.state as UnfoldState).edge_cut, overrides)
+
+
+func _flip_selected_tab() -> void:
+	if _sel_edge < 0 or not _pattern.joint_owner.has(_sel_edge):
+		_edit_message.text = "のりしろの付いた切る辺を選んでください"
+		return
+	var e := _mesh.edges[_sel_edge]
+	var current: int = _pattern.joint_owner[_sel_edge]
+	var overrides := _pattern_settings.owner_override.duplicate()
+	overrides[_sel_edge] = e.other_face(current)
+	_edit_message.text = ""
+	_commit_edit("のりしろを反対側へ移しました", _unfold.edge_cut.duplicate(), overrides)
+
+
+func _auto_unfold_action() -> void:
+	if _mesh == null:
+		return
+	var auto := Unfolder.unfold(_mesh, _unfold_settings)
+	_commit_edit("自動展開しました", auto.edge_cut, {})
+
+
+func _do_undo() -> void:
+	if _undo.has_undo():
+		var name := _undo.get_current_action_name()
+		_undo.undo()
+		_set_status("元に戻しました: " + name)
+
+
+func _do_redo() -> void:
+	if _undo.has_redo():
+		_undo.redo()
+		_set_status("やり直しました: " + _undo.get_current_action_name())
 
 
 func _on_file_menu(id: int) -> void:

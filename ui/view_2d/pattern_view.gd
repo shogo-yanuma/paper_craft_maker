@@ -16,11 +16,54 @@ var show_labels: bool = true
 
 var _pattern: Pattern
 var _zoom: float = 1.0
+var _sel_edge := -1
+var _sel_island := -1
+const COLOR_SELECT := Color(1.0, 0.45, 0.05)
 
 
 func set_pattern(p: Pattern) -> void:
 	_pattern = p
 	queue_redraw()
+
+
+func set_selection(edge: int, island: int) -> void:
+	_sel_edge = edge
+	_sel_island = island
+	queue_redraw()
+
+
+## 表示座標の点から {"piece": int, "face": int, "edge": int} を探す（なければ -1）。
+## 面の辺から px 以内なら辺、のりしろの上ならその辺、面の中ならパーツ。
+func pick(view_pos: Vector2, px := 10.0) -> Dictionary:
+	var none := {"piece": -1, "face": -1, "edge": -1}
+	if _pattern == null:
+		return none
+	var p := Vector2(view_pos.x, -view_pos.y)
+	var tol := px / _zoom
+	var best := none.duplicate()
+	var best_d := tol
+	var inside := none.duplicate()
+	for pi in _pattern.pieces.size():
+		var pc := _pattern.pieces[pi]
+		if not pc.sheet_bounds().grow(tol).has_point(p):
+			continue
+		var lp := pc.transform.affine_inverse() * p
+		for f in pc.faces:
+			var poly: PackedVector2Array = pc.faces[f]
+			if Geometry2D.is_point_in_polygon(lp, poly):
+				inside = {"piece": pi, "face": f, "edge": -1}
+			var fe := _pattern.mesh.face_edges[f]
+			for i in poly.size():
+				var d := Geometry2D.get_closest_point_to_segment(lp, poly[i], poly[(i + 1) % poly.size()]).distance_to(lp)
+				if d < best_d:
+					best_d = d
+					best = {"piece": pi, "face": f, "edge": fe[i]}
+		for ti in pc.tabs.size():
+			if inside.piece < 0 and Geometry2D.is_point_in_polygon(lp, pc.tabs[ti]):
+				inside = {"piece": pi, "face": -1, "edge": pc.tab_edges[ti]}
+	if best.edge >= 0:
+		return best
+	return inside
 
 
 func set_zoom(z: float) -> void:
@@ -37,8 +80,10 @@ func content_rect() -> Rect2:
 	return r.grow(maxf(10.0, r.size.length() * 0.03))
 
 
-static func island_color(id: int) -> Color:
-	return Color.from_hsv(fmod(id * 0.618034 + 0.1, 1.0), 0.30, 0.92)
+## 色は部位で決め、同じ部位のパーツは濃さを変える（編集でパーツの順番が変わっても色が変わらない）
+static func part_color(group: int, index_in_group: int) -> Color:
+	var base := Color.from_hsv(fmod(group * 0.618034 + 0.1, 1.0), 0.30, 0.92)
+	return base.darkened(0.12 * float(index_in_group % 4))
 
 
 static func _v(p: Vector2) -> Vector2:
@@ -61,7 +106,7 @@ func _draw() -> void:
 
 	for pc in _pattern.pieces:
 		var xf := pc.transform
-		var base := island_color(pc.island_id)
+		var base := part_color(pc.group, pc.index_in_group)
 		for tab in pc.tabs:
 			draw_colored_polygon(_vpoly(xf, tab), COLOR_TAB)
 		for f in pc.faces:
@@ -90,6 +135,28 @@ func _draw() -> void:
 		if show_labels:
 			for lb in pc.labels:
 				_draw_label(xf, lb)
+
+	_draw_selection(w)
+
+
+func _draw_selection(w: float) -> void:
+	if _sel_island >= 0:
+		for pc in _pattern.pieces:
+			if pc.island_id == _sel_island:
+				for o in pc.outlines:
+					_draw_closed(_vpoly(pc.transform, o), COLOR_SELECT, w * 2.5)
+	if _sel_edge >= 0 and _pattern.mesh != null:
+		for pc in _pattern.pieces:
+			for f in pc.faces:
+				var i := _pattern.mesh.face_edges[f].find(_sel_edge)
+				if i < 0:
+					continue
+				var poly: PackedVector2Array = pc.faces[f]
+				var a := _v(pc.transform * poly[i])
+				var b := _v(pc.transform * poly[(i + 1) % poly.size()])
+				draw_line(a, b, COLOR_SELECT, w * 3.5, true)
+				draw_circle(a, w * 2.5, COLOR_SELECT)
+				draw_circle(b, w * 2.5, COLOR_SELECT)
 
 
 func _draw_closed(poly: PackedVector2Array, col: Color, w: float) -> void:
